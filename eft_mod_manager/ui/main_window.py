@@ -592,7 +592,11 @@ class MainWindow(QMainWindow):
     def _update_adopt_button_state(self, mods: list[InstalledMod]) -> None:
         if not self._adopted_signature:
             self.adopt_btn.setEnabled(bool(mods))
-            self.adopt_btn.setToolTip("用当前扫描到的已安装 Mod 替换「我的常用 Mod 清单」")
+            self.adopt_btn.setToolTip(
+                "用当前扫描到的已安装 Mod 替换「我的常用 Mod 清单」"
+                if mods
+                else "请先扫描已安装 Mod，再设为常用清单"
+            )
             return
         changed = bool(mods) and self._installed_signature(mods) != self._adopted_signature
         self.adopt_btn.setEnabled(changed)
