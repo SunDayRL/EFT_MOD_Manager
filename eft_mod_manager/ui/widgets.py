@@ -110,9 +110,8 @@ class Sidebar(QFrame):
         self.buttons: dict[str, QPushButton] = {}
         for key, text in (
             ("local", "  本地 Mod 清单"),
-            ("downloaded", "  已下载 Mod"),
+            ("downloaded", "  已下载 · 迁移部署"),
             ("online", "  Forge 在线库"),
-            ("migration", "  换版本迁移"),
         ):
             btn = QPushButton(text)
             btn.setObjectName("nav")

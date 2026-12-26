@@ -174,6 +174,7 @@ class MainWindow(QMainWindow):
         self.imported_requirements: list[ModRequirement] = []
         self.current_snapshot_name: str = ""
         self.downloaded_library: DownloadedLibrary = DownloadedLibrary()
+        self._recent_downloaded: set[str] = set()
         self.lookup_rows: list[tuple[ForgeMod, list[ForgeVersionCompat]]] = []
         self.lookup_worker: ModLookupWorker | None = None
         self.download_worker: DownloadWorker | None = None
@@ -265,7 +266,6 @@ class MainWindow(QMainWindow):
         self._build_local_page()
         self._build_downloaded_page()
         self._build_online_page()
-        self._build_migration_page()
 
     def _card(self) -> QFrame:
         card = QFrame()
@@ -401,6 +401,14 @@ class MainWindow(QMainWindow):
     def _build_downloaded_page(self) -> None:
         p = QWidget()
         lay = QVBoxLayout(p)
+        info = QLabel(
+            "一步闭环：从程序缓存或 JSON 加载旧版清单 → 设置目标 SPT 版本并校验 → 下载兼容项 → "
+            "勾选已下载 Mod 一键部署进游戏目录（客户端 / 服务端左右分栏）。"
+        )
+        info.setObjectName("hint")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+
         card = self._card()
         r = QHBoxLayout(card)
         r.setContentsMargins(16, 12, 16, 12)
@@ -415,15 +423,77 @@ class MainWindow(QMainWindow):
         r.addWidget(self.refresh_downloaded_btn)
         lay.addWidget(card)
 
-        self._section(lay, "已下载 Mod（客户端 / 服务端左右分栏显示）")
+        # ---- 换版本迁移区（与已下载列表联动） ----
+        self._section(lay, "1. 换版本迁移：导入旧清单 → 校验 → 下载兼容项")
+        card = self._card()
+        r = QHBoxLayout(card)
+        r.setContentsMargins(16, 12, 16, 12)
+        r.addWidget(QLabel("目标 SPT 版本"))
+        self.migration_spt = QComboBox()
+        self.migration_spt.setEditable(True)
+        self.migration_spt.addItems(("5.0.0", "4.1.7", "4.1.6", "4.0.12", "3.11.4"))
+        self.migration_spt.setCurrentText(DEFAULT_SPT_VERSION)
+        self.migration_spt.setFixedWidth(140)
+        self.migration_import_btn = self._button("导入旧版清单 JSON…")
+        self.migration_check_btn = self._button("校验全部", True)
+        self.migration_download_btn = self._button("下载选中（仅兼容项）", True)
+        r.addWidget(self.migration_spt)
+        r.addWidget(self.migration_import_btn)
+        r.addWidget(self.migration_check_btn)
+        r.addWidget(self.migration_download_btn)
+        r.addStretch(1)
+        lay.addWidget(card)
+
+        snap_row = QHBoxLayout()
+        snap_row.addWidget(QLabel("程序缓存清单"))
+        self.migration_snapshot_combo = QComboBox()
+        self.migration_snapshot_combo.setMinimumWidth(300)
+        self.migration_load_snapshot_btn = self._button("加载缓存清单")
+        snap_row.addWidget(self.migration_snapshot_combo, 1)
+        snap_row.addWidget(self.migration_load_snapshot_btn)
+        snap_row.addStretch(1)
+        lay.addLayout(snap_row)
+
+        self.migration_summary = QLabel("尚未加载清单")
+        self.migration_summary.setObjectName("hint")
+        self.migration_summary.setWordWrap(True)
+        lay.addWidget(self.migration_summary)
+        self.migration_table = QTableWidget(0, 6)
+        self.migration_table.setHorizontalHeaderLabels(("选择", "Mod 名称", "端", "目标版本", "兼容状态", "说明"))
+        self.migration_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.migration_table.verticalHeader().setVisible(False)
+        for idx, width in enumerate((50, 210, 70, 110, 100, 280)):
+            self.migration_table.setColumnWidth(idx, width)
+        self.migration_table.setMinimumHeight(110)
+        self.migration_table.setMaximumHeight(180)
+        lay.addWidget(self.migration_table)
+
+        # ---- 已下载 Mod + 一键部署 ----
+        self._section(lay, "2. 已下载 Mod（客户端 / 服务端左右分栏）")
+        deploy_card = self._card()
+        dr = QHBoxLayout(deploy_card)
+        dr.setContentsMargins(16, 12, 16, 12)
+        dr.addWidget(QLabel("部署目标游戏目录"))
+        self.deploy_game_dir = QLineEdit()
+        self.deploy_game_dir.setPlaceholderText("如 E:\\EFT\\1.3.5.1.48982（含 BepInEx 与 SPT 目录）")
+        self.pick_deploy_dir_btn = self._button("浏览…")
+        self.deploy_selected_btn = self._button("部署选中到游戏目录", True)
+        dr.addWidget(self.deploy_game_dir, 1)
+        dr.addWidget(self.pick_deploy_dir_btn)
+        dr.addWidget(self.deploy_selected_btn)
+        lay.addWidget(deploy_card)
+        self.deploy_summary = QLabel("")
+        self.deploy_summary.setObjectName("hint")
+        lay.addWidget(self.deploy_summary)
+
         dl_row = QHBoxLayout()
         dl_row.setSpacing(12)
         lay.addLayout(dl_row)
         self.downloaded_client_table, self.downloaded_client_label = self._split_column(
-            dl_row, "客户端 Mod", ("Mod 名称", "版本", "SPT 约束", "文件"), (150, 75, 90, 210)
+            dl_row, "客户端 Mod", ("选", "Mod 名称", "版本", "SPT 约束", "文件"), (35, 140, 70, 85, 190)
         )
         self.downloaded_server_table, self.downloaded_server_label = self._split_column(
-            dl_row, "服务端 Mod", ("Mod 名称", "版本", "SPT 约束", "文件"), (150, 75, 90, 210)
+            dl_row, "服务端 Mod", ("选", "Mod 名称", "版本", "SPT 约束", "文件"), (35, 140, 70, 85, 190)
         )
         self.downloaded_summary = QLabel("0 个")
         self.downloaded_summary.setObjectName("hint")
@@ -470,57 +540,6 @@ class MainWindow(QMainWindow):
         lay.addStretch(1)
         self.pages.addWidget(p)
 
-    def _build_migration_page(self) -> None:
-        p = QWidget()
-        lay = QVBoxLayout(p)
-        info = QLabel(
-            "换版本后：先导入旧版本的 Mod 清单 JSON，再设置新的 SPT 版本并点「校验全部」。"
-            "符合新版本要求的 Mod 可直接勾选下载；不符合的会标红并说明原因，不会误下载。"
-        )
-        info.setObjectName("hint")
-        info.setWordWrap(True)
-        lay.addWidget(info)
-        card = self._card()
-        r = QHBoxLayout(card)
-        r.setContentsMargins(16, 12, 16, 12)
-        r.addWidget(QLabel("目标 SPT 版本"))
-        self.migration_spt = QComboBox()
-        self.migration_spt.setEditable(True)
-        self.migration_spt.addItems(("5.0.0", "4.1.7", "4.1.6", "4.0.12", "3.11.4"))
-        self.migration_spt.setCurrentText(DEFAULT_SPT_VERSION)
-        self.migration_spt.setFixedWidth(140)
-        self.migration_import_btn = self._button("导入旧版清单 JSON…", True)
-        self.migration_check_btn = self._button("校验全部", True)
-        self.migration_download_btn = self._button("下载选中（仅兼容项）")
-        r.addWidget(self.migration_spt)
-        r.addWidget(self.migration_import_btn)
-        r.addWidget(self.migration_check_btn)
-        r.addWidget(self.migration_download_btn)
-        r.addStretch(1)
-        lay.addWidget(card)
-        snap_row = QHBoxLayout()
-        snap_row.addWidget(QLabel("或从程序缓存直接加载"))
-        self.migration_snapshot_combo = QComboBox()
-        self.migration_snapshot_combo.setMinimumWidth(300)
-        self.migration_load_snapshot_btn = self._button("加载缓存清单", True)
-        snap_row.addWidget(self.migration_snapshot_combo, 1)
-        snap_row.addWidget(self.migration_load_snapshot_btn)
-        snap_row.addStretch(1)
-        lay.addLayout(snap_row)
-        self.migration_summary = QLabel("尚未导入清单")
-        self.migration_summary.setObjectName("hint")
-        self.migration_summary.setWordWrap(True)
-        lay.addWidget(self.migration_summary)
-        self.migration_table = QTableWidget(0, 6)
-        self.migration_table.setHorizontalHeaderLabels(("选择", "Mod 名称", "端", "目标版本", "兼容状态", "说明"))
-        self.migration_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.migration_table.verticalHeader().setVisible(False)
-        for idx, width in enumerate((50, 210, 70, 110, 100, 280)):
-            self.migration_table.setColumnWidth(idx, width)
-        lay.addWidget(self.migration_table)
-        lay.addStretch(1)
-        self.pages.addWidget(p)
-
     # ---------------- 信号连接 ----------------
 
     def _connect_signals(self) -> None:
@@ -538,6 +557,8 @@ class MainWindow(QMainWindow):
         self.check_btn.clicked.connect(self._on_check_manifest)
         self.pick_download_dir_btn.clicked.connect(self._on_pick_download_dir)
         self.refresh_downloaded_btn.clicked.connect(self._refresh_downloaded_library)
+        self.pick_deploy_dir_btn.clicked.connect(self._on_pick_deploy_dir)
+        self.deploy_selected_btn.clicked.connect(self._on_deploy_selected)
         self.forge_search_btn.clicked.connect(self._on_forge_search)
         self.forge_query.returnPressed.connect(self._on_forge_search)
         self.forge_link.linkActivated.connect(lambda _url: QDesktopServices.openUrl(QUrl(FORGE_MODS_URL)))
@@ -550,7 +571,7 @@ class MainWindow(QMainWindow):
 
     def _on_nav_changed(self, *_args) -> None:
         key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "local")
-        index = {"local": 0, "downloaded": 1, "online": 2, "migration": 3}.get(key, 0)
+        index = {"local": 0, "downloaded": 1, "online": 2}.get(key, 0)
         self.pages.setCurrentIndex(index)
 
     # ---------------- 本地清单 ----------------
@@ -808,6 +829,13 @@ class MainWindow(QMainWindow):
         server = self.downloaded_library.by_side("server")
         self._fill_downloaded_column(self.downloaded_client_table, client)
         self._fill_downloaded_column(self.downloaded_server_table, server)
+        if self._recent_downloaded:
+            for table in (self.downloaded_client_table, self.downloaded_server_table):
+                for row in range(table.rowCount()):
+                    item = table.item(row, 0)
+                    if item is not None and str(item.data(Qt.ItemDataRole.UserRole)) in self._recent_downloaded:
+                        item.setCheckState(Qt.CheckState.Checked)
+            self._recent_downloaded.clear()
         self.downloaded_client_label.setText(f"客户端 Mod（{len(client)}）")
         self.downloaded_server_label.setText(f"服务端 Mod（{len(server)}）")
         self.downloaded_summary.setText(
@@ -820,10 +848,60 @@ class MainWindow(QMainWindow):
         for mod in items:
             row = table.rowCount()
             table.insertRow(row)
+            chk = QTableWidgetItem("")
+            chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            chk.setCheckState(Qt.CheckState.Unchecked)
+            chk.setData(Qt.ItemDataRole.UserRole, mod.file_path)
+            table.setItem(row, 0, chk)
             for col, value in enumerate(
-                (mod.name, mod.version, mod.spt_version_constraint, mod.file_path)
+                (mod.name, mod.version, mod.spt_version_constraint, mod.file_path), start=1
             ):
                 table.setItem(row, col, QTableWidgetItem(value))
+
+    def _on_pick_deploy_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "选择部署目标游戏目录", self.deploy_game_dir.text())
+        if chosen:
+            self.deploy_game_dir.setText(chosen)
+            self.settings.setValue("deploy_game_dir", chosen)
+
+    @staticmethod
+    def _checked_downloaded_paths(table: QTableWidget) -> list[Path]:
+        paths: list[Path] = []
+        for row in range(table.rowCount()):
+            item = table.item(row, 0)
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
+                paths.append(Path(str(item.data(Qt.ItemDataRole.UserRole) or "")))
+        return paths
+
+    def _on_deploy_selected(self) -> None:
+        from eft_mod_manager.core.deploy_mods import deploy_mod_archive
+
+        game_dir = Path(self.deploy_game_dir.text().strip())
+        if not game_dir.is_dir():
+            QMessageBox.information(self, "请选择游戏目录", "请先选择已部署好的 SPT 游戏版本目录。")
+            return
+        paths = self._checked_downloaded_paths(self.downloaded_client_table) + \
+            self._checked_downloaded_paths(self.downloaded_server_table)
+        if not paths:
+            QMessageBox.information(self, "未选择", "请先勾选要部署的已下载 Mod。")
+            return
+        ok_count = 0
+        for path in paths:
+            if not path.is_file():
+                self.log_console.append(f"跳过：归档不存在 {path}", "warn")
+                continue
+            res = deploy_mod_archive(path, game_dir)
+            if res.ok:
+                ok_count += 1
+                extra = f"，已备份 {res.files_backed_up} 个旧文件" if res.files_backed_up else ""
+                self.log_console.append(
+                    f"已部署 {path.name} → {game_dir}（{res.files_written} 个文件{extra}）", "ok"
+                )
+            else:
+                self.log_console.append(f"部署失败 {path.name}：{res.error}", "error")
+        if ok_count:
+            self.deploy_summary.setText(f"本次已部署 {ok_count} 个 Mod 到 {game_dir}")
+        self.settings.setValue("deploy_game_dir", str(game_dir))
 
     # ---------------- Forge 在线查询与下载 ----------------
 
@@ -946,6 +1024,7 @@ class MainWindow(QMainWindow):
         if err:
             self.log_console.append(f"下载失败 {mod.name} {version.version}：{err}", "error")
         elif isinstance(item, DownloadedMod):
+            self._recent_downloaded.add(item.file_path)
             self.log_console.append(
                 f"已下载并归类：{item.name} {item.version} → {item.side} / {Path(item.file_path).name}", "ok"
             )
@@ -1115,6 +1194,7 @@ class MainWindow(QMainWindow):
         for key, widget in (
             ("game_dir", self.game_dir),
             ("download_dir", self.download_dir_input),
+            ("deploy_game_dir", self.deploy_game_dir),
         ):
             value = s.value(key)
             if isinstance(value, str) and value:
@@ -1122,6 +1202,8 @@ class MainWindow(QMainWindow):
                     widget.set_value(value)
                 else:
                     widget.setText(value)
+        if not self.deploy_game_dir.text().strip():
+            self.deploy_game_dir.setText(self.game_dir.text())
         if isinstance(s.value("download_dir"), str):
             self.download_dir = Path(str(s.value("download_dir")))
         for key, widget in (("spt_version", self.spt_version_input), ("migration_spt", self.migration_spt)):
@@ -1133,6 +1215,7 @@ class MainWindow(QMainWindow):
         s = self.settings
         s.setValue("game_dir", self.game_dir.text())
         s.setValue("download_dir", self.download_dir_input.text())
+        s.setValue("deploy_game_dir", self.deploy_game_dir.text())
         s.setValue("spt_version", self.spt_version_input.currentText())
         s.setValue("migration_spt", self.migration_spt.currentText())
 

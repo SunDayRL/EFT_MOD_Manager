@@ -32,12 +32,15 @@ def test_main_window_constructs_and_navigates(qapp, tmp_path: Path, monkeypatch)
     monkeypatch.setattr(snaps, "snapshot_dir", lambda: tmp_path / "snapshots")
     window = mw.MainWindow()
     try:
-        assert window.pages.count() == 4
-        assert list(window.sidebar.buttons) == ["local", "downloaded", "online", "migration"]
+        assert window.pages.count() == 3
+        assert list(window.sidebar.buttons) == ["local", "downloaded", "online"]
         # 客户端 / 服务端左右并排表格，无 tab 切换
         assert not hasattr(window, "downloaded_tabs")
         assert window.downloaded_client_table is not window.downloaded_server_table
         assert window.installed_client_table is not window.installed_server_table
+        # 换版本迁移与已下载部署在同一页，且有部署按钮
+        assert hasattr(window, "migration_table")
+        assert hasattr(window, "deploy_selected_btn")
         # 程序缓存快照可直接保存与加载
         window._populate_manifest(
             [mw.ModRequirement("SAIN", "client", "1.0.0", "Forge Mod #123")]
@@ -47,7 +50,7 @@ def test_main_window_constructs_and_navigates(qapp, tmp_path: Path, monkeypatch)
         window._populate_manifest([])
         window._on_load_snapshot(saved.name)
         assert [r.name for r in window._collect_manifest()] == ["SAIN"]
-        for key, idx in (("downloaded", 1), ("online", 2), ("migration", 3), ("local", 0)):
+        for key, idx in (("downloaded", 1), ("online", 2), ("local", 0)):
             window.sidebar.buttons[key].setChecked(True)
             window._on_nav_changed(key)
             assert window.pages.currentIndex() == idx
