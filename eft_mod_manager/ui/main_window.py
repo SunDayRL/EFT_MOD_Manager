@@ -666,8 +666,8 @@ class MainWindow(QMainWindow):
         """让滚动区高度贴合当前页内容，滚动到底正好是最后一行，不多出空白。"""
         key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "local")
         if key == "online":
-            self.pages.setMinimumHeight(0)
-            self.pages.setMaximumHeight(16777215)
+            # 在线库页不整页滚动：表格内部滚动，下载按钮固定在表格下方
+            self.pages.setFixedHeight(max(1, self.scroll_area.viewport().height()))
             return
         current = self.pages.currentWidget()
         self.pages.setFixedHeight(max(1, current.sizeHint().height()))
