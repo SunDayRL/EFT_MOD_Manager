@@ -1,0 +1,995 @@
+"""主窗口：本地 Mod 清单、已下载 Mod 分类、Forge 在线库与版本迁移。"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+
+from PyQt6.QtCore import QSettings, Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from eft_mod_manager.constants import (
+    APP_NAME,
+    APP_SUBTITLE,
+    APP_VERSION,
+    DEFAULT_SPT_VERSION,
+    FORGE_API_DOCS_URL,
+    FORGE_MODS_URL,
+    ORG_NAME,
+)
+from eft_mod_manager.core.forge_api import (
+    ForgeApiError,
+    ForgeMod,
+    ForgeVersion,
+    ForgeVersionCompat,
+    get_mod_versions,
+    get_version_file_tree,
+    search_mods,
+)
+from eft_mod_manager.core.mod_downloader import (
+    DownloadedMod,
+    DownloadedLibrary,
+    download_forge_version,
+    load_library,
+    save_library,
+)
+from eft_mod_manager.core.modlist import (
+    SIDE_LABELS,
+    CheckResult,
+    InstalledMod,
+    ModListDocument,
+    ModRequirement,
+    build_document,
+    check_requirements,
+    format_mod_list_text,
+    load_mod_list,
+    requirements_from_installed,
+    save_mod_list,
+    scan_installed_mods,
+    summarize_results,
+)
+from eft_mod_manager.core.version_detect import VersionInfo, detect_from_deployment
+from eft_mod_manager.core.version_match import (
+    best_compatible_version,
+    classify_versions,
+    matches_constraint,
+    parse_spt_version,
+)
+from eft_mod_manager.ui.theme import apply_theme  # noqa: F401 - 保证主题模块可导入
+from eft_mod_manager.ui.widgets import FieldCard, LogConsole, Sidebar, TitleBar
+
+
+class ModLookupWorker(QThread):
+    """后台查询 Forge 版本信息与文件树，避免阻塞界面。"""
+
+    finished_lookup = pyqtSignal(object, str)
+
+    def __init__(self, query: str, spt_version: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.query = query
+        self.spt_version = spt_version
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def run(self) -> None:
+        try:
+            mods, _total = search_mods(self.query, per_page=50)
+            rows: list[tuple[ForgeMod, list[ForgeVersionCompat]]] = []
+            for mod in mods[:30]:
+                if self._cancel.is_set():
+                    break
+                versions = get_mod_versions(mod.id)
+                trees: dict[int, list[str]] = {}
+                best = best_compatible_version(versions, self.spt_version)
+                if best is not None and not self._cancel.is_set():
+                    try:
+                        trees[best.id] = get_version_file_tree(mod.id, best.id)
+                    except ForgeApiError:
+                        pass
+                compat = classify_versions(versions[:8], self.spt_version, file_trees=trees)
+                rows.append((mod, compat))
+            self.finished_lookup.emit(rows, "")
+        except Exception as exc:  # noqa: BLE001 - 交给界面显示
+            self.finished_lookup.emit([], str(exc))
+
+
+class DownloadWorker(QThread):
+    """后台下载单个 Forge Mod 版本。"""
+
+    status = pyqtSignal(float, str)
+    finished_download = pyqtSignal(object, str)
+
+    def __init__(
+        self,
+        mod: ForgeMod,
+        version: ForgeVersion,
+        download_dir: Path,
+        known_side: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.mod = mod
+        self.version = version
+        self.download_dir = download_dir
+        self.known_side = known_side
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def run(self) -> None:
+        try:
+            item = download_forge_version(
+                self.mod,
+                self.version,
+                self.download_dir,
+                known_side=self.known_side,
+                on_progress=lambda p, s: self.status.emit(p, s),
+                cancel_check=self._cancel.is_set,
+            )
+            self.finished_download.emit(item, "")
+        except Exception as exc:  # noqa: BLE001
+            self.finished_download.emit(None, str(exc))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle(f"{APP_NAME} · {APP_SUBTITLE}")
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMinimumSize(1180, 760)
+        self.resize(1320, 840)
+        self.settings = QSettings(ORG_NAME, APP_NAME)
+
+        self.installed_mods: list[InstalledMod] = []
+        self.check_results: list[CheckResult] = []
+        self.imported_requirements: list[ModRequirement] = []
+        self.downloaded_library: DownloadedLibrary = DownloadedLibrary()
+        self.lookup_rows: list[tuple[ForgeMod, list[ForgeVersionCompat]]] = []
+        self.lookup_worker: ModLookupWorker | None = None
+        self.download_worker: DownloadWorker | None = None
+        self.download_dir = self._default_download_dir()
+        self.mod_manifest_path = self._default_manifest_path()
+        self.mod_manifest_dirty = False
+        self._manifest_load_failed = False
+        self._close_requested = False
+
+        self._build_ui()
+        self._connect_signals()
+        self._load_settings()
+        self._load_manifest_into_table()
+        self._refresh_downloaded_library()
+        self._on_nav_changed()
+
+    # ---------------- 基础路径 ----------------
+
+    @staticmethod
+    def _default_download_dir() -> Path:
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "EFT MOD Manager" / "downloads"
+
+    @staticmethod
+    def _default_manifest_path() -> Path:
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "EFT MOD Manager" / "mod_list.json"
+
+    # ---------------- UI 构建 ----------------
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(8, 8, 8, 8)
+        root = QFrame()
+        root.setObjectName("root")
+        outer.addWidget(root)
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+        root_layout.addWidget(TitleBar())
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        root_layout.addLayout(body, 1)
+        self.sidebar = Sidebar()
+        body.addWidget(self.sidebar)
+
+        content = QFrame()
+        content.setObjectName("content")
+        body.addWidget(content, 1)
+        c_layout = QVBoxLayout(content)
+        c_layout.setContentsMargins(18, 14, 18, 14)
+        c_layout.setSpacing(12)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pages = QStackedWidget()
+        scroll.setWidget(self.pages)
+        c_layout.addWidget(scroll, 1)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(10)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setFixedHeight(14)
+        self.progress_label = QLabel("准备就绪")
+        self.progress_label.setObjectName("statusLabel")
+        self.cancel_btn = QPushButton("取消")
+        self.cancel_btn.setObjectName("danger")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.setFixedWidth(84)
+        bar.addWidget(self.progress, 3)
+        bar.addWidget(self.progress_label, 2)
+        bar.addWidget(self.cancel_btn)
+        c_layout.addLayout(bar)
+
+        self.log_console = LogConsole()
+        c_layout.addWidget(self.log_console, 1)
+
+        self._build_local_page()
+        self._build_downloaded_page()
+        self._build_online_page()
+        self._build_migration_page()
+
+    def _card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("card")
+        return card
+
+    def _section(self, layout: QVBoxLayout, title: str) -> None:
+        label = QLabel(title)
+        label.setObjectName("sectionTitle")
+        layout.addSpacing(2)
+        layout.addWidget(label)
+
+    def _button(self, text: str, primary: bool = False, tooltip: str = "") -> QPushButton:
+        btn = QPushButton(text)
+        btn.setObjectName("primary" if primary else "secondary")
+        if tooltip:
+            btn.setToolTip(tooltip)
+        return btn
+
+    def _table(self, headers: tuple[str, ...], widths: tuple[int, ...]) -> QTableWidget:
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.verticalHeader().setVisible(False)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        for idx, width in enumerate(widths):
+            table.setColumnWidth(idx, width)
+        return table
+
+    def _build_local_page(self) -> None:
+        p = QWidget()
+        lay = QVBoxLayout(p)
+        self._section(lay, "1. 已部署目录扫描（自动忽略离线版自带组件）")
+        self.game_dir = FieldCard(
+            "游戏版本目录",
+            "选择已解压好的 SPT 目录（含 EscapeFromTarkov.exe），如 E:\\EFT\\1.3.5.1.48982",
+            kind="dir",
+            placeholder="如 E:\\EFT\\1.3.5.1.48982",
+        )
+        lay.addWidget(self.game_dir)
+        row = QHBoxLayout()
+        self.scan_btn = self._button("扫描已安装 Mod", True)
+        self.adopt_btn = self._button("设为常用清单")
+        self.export_installed_btn = self._button("导出扫描结果 JSON…")
+        self.scan_summary = QLabel("尚未扫描")
+        self.scan_summary.setObjectName("hint")
+        self.scan_summary.setWordWrap(True)
+        row.addWidget(self.scan_btn)
+        row.addWidget(self.adopt_btn)
+        row.addWidget(self.export_installed_btn)
+        row.addWidget(self.scan_summary, 1)
+        lay.addLayout(row)
+        self.installed_table = self._table(("Mod 名称", "端", "版本", "路径"), (230, 80, 110, 480))
+        lay.addWidget(self.installed_table)
+
+        self._section(lay, "2. 我的常用 Mod 清单（手动维护 · 导入旧版本清单）")
+        mrow = QHBoxLayout()
+        self.import_btn = self._button("导入旧版清单 JSON…", True)
+        self.save_btn = self._button("保存清单")
+        self.add_row_btn = self._button("添加一行")
+        self.del_row_btn = self._button("删除选中")
+        self.export_manifest_btn = self._button("导出清单 JSON…")
+        for b in (self.import_btn, self.save_btn, self.add_row_btn, self.del_row_btn, self.export_manifest_btn):
+            mrow.addWidget(b)
+        mrow.addStretch(1)
+        lay.addLayout(mrow)
+        self.manifest_table = QTableWidget(0, 4)
+        self.manifest_table.setHorizontalHeaderLabels(("Mod 名称", "端", "期望版本", "Forge Mod ID"))
+        self.manifest_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.manifest_table.verticalHeader().setVisible(False)
+        for idx, width in enumerate((240, 90, 130, 120)):
+            self.manifest_table.setColumnWidth(idx, width)
+        self.manifest_table.itemChanged.connect(self._on_manifest_changed)
+        lay.addWidget(self.manifest_table)
+        self.manifest_summary = QLabel(f"清单文件：{self.mod_manifest_path}")
+        self.manifest_summary.setObjectName("hint")
+        lay.addWidget(self.manifest_summary)
+
+        self._section(lay, "3. 对照当前已安装 Mod 检查")
+        crow = QHBoxLayout()
+        self.check_btn = self._button("检查当前安装", True)
+        self.check_summary = QLabel("尚未检查")
+        self.check_summary.setObjectName("hint")
+        self.check_summary.setWordWrap(True)
+        crow.addWidget(self.check_btn)
+        crow.addWidget(self.check_summary, 1)
+        lay.addLayout(crow)
+        self.check_table = self._table(("Mod", "端", "状态", "说明"), (220, 70, 100, 380))
+        lay.addWidget(self.check_table)
+        lay.addStretch(1)
+        self.pages.addWidget(p)
+
+    def _build_downloaded_page(self) -> None:
+        p = QWidget()
+        lay = QVBoxLayout(p)
+        card = self._card()
+        r = QHBoxLayout(card)
+        r.setContentsMargins(16, 12, 16, 12)
+        lbl = QLabel("下载保存目录")
+        lbl.setObjectName("fieldLabel")
+        self.download_dir_input = QLineEdit(str(self.download_dir))
+        self.pick_download_dir_btn = self._button("浏览…")
+        self.refresh_downloaded_btn = self._button("刷新已下载")
+        r.addWidget(lbl)
+        r.addWidget(self.download_dir_input, 1)
+        r.addWidget(self.pick_download_dir_btn)
+        r.addWidget(self.refresh_downloaded_btn)
+        lay.addWidget(card)
+
+        self._section(lay, "已下载 Mod（按客户端 / 服务端分类）")
+        self.downloaded_tabs = QButtonGroup(self)
+        self.downloaded_tabs.setExclusive(True)
+        tab_row = QHBoxLayout()
+        self.tab_all = self._button("全部")
+        self.tab_client = self._button("客户端")
+        self.tab_server = self._button("服务端")
+        for b in (self.tab_all, self.tab_client, self.tab_server):
+            b.setCheckable(True)
+            self.downloaded_tabs.addButton(b)
+            tab_row.addWidget(b)
+        tab_row.addStretch(1)
+        self.downloaded_summary = QLabel("0 个")
+        self.downloaded_summary.setObjectName("hint")
+        tab_row.addWidget(self.downloaded_summary)
+        lay.addLayout(tab_row)
+        self.tab_all.setChecked(True)
+
+        self.downloaded_table = self._table(
+            ("Mod 名称", "版本", "端", "SPT 约束", "文件", "SHA256"), (200, 90, 70, 110, 300, 150)
+        )
+        lay.addWidget(self.downloaded_table)
+        lay.addStretch(1)
+        self.pages.addWidget(p)
+
+    def _build_online_page(self) -> None:
+        p = QWidget()
+        lay = QVBoxLayout(p)
+        card = self._card()
+        r = QHBoxLayout(card)
+        r.setContentsMargins(16, 12, 16, 12)
+        r.addWidget(QLabel("当前 SPT 版本"))
+        self.spt_version_input = QComboBox()
+        self.spt_version_input.setEditable(True)
+        self.spt_version_input.addItems(("5.0.0", "4.1.7", "4.1.6", "4.0.12", "3.11.4"))
+        self.spt_version_input.setCurrentText(DEFAULT_SPT_VERSION)
+        self.spt_version_input.setFixedWidth(140)
+        self.forge_query = QLineEdit()
+        self.forge_query.setPlaceholderText("搜索 Forge Mod 名称（留空显示热门 Mod）")
+        self.forge_search_btn = self._button("查询 Forge", True)
+        self.forge_link = QLabel("Forge 官方 Mod 站")
+        self.forge_link.setObjectName("link")
+        self.forge_link.setCursor(Qt.CursorShape.PointingHandCursor)
+        r.addWidget(self.spt_version_input)
+        r.addWidget(self.forge_query, 1)
+        r.addWidget(self.forge_search_btn)
+        r.addWidget(self.forge_link)
+        lay.addWidget(card)
+        self.online_summary = QLabel("输入关键词或直接点「查询 Forge」；版本一致的 Mod 会跳过重复检查。")
+        self.online_summary.setObjectName("hint")
+        self.online_summary.setWordWrap(True)
+        lay.addWidget(self.online_summary)
+        self.online_table = self._table(
+            ("Mod 名称", "最新兼容版本", "SPT 约束", "端", "状态", "作者"), (210, 110, 110, 70, 110, 120)
+        )
+        lay.addWidget(self.online_table)
+        hrow = QHBoxLayout()
+        self.download_selected_btn = self._button("下载选中 Mod（自动匹配当前 SPT 版本）", True)
+        hrow.addWidget(self.download_selected_btn)
+        hrow.addStretch(1)
+        lay.addLayout(hrow)
+        lay.addStretch(1)
+        self.pages.addWidget(p)
+
+    def _build_migration_page(self) -> None:
+        p = QWidget()
+        lay = QVBoxLayout(p)
+        info = QLabel(
+            "换版本后：先导入旧版本的 Mod 清单 JSON，再设置新的 SPT 版本并点「校验全部」。"
+            "符合新版本要求的 Mod 可直接勾选下载；不符合的会标红并说明原因，不会误下载。"
+        )
+        info.setObjectName("hint")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        card = self._card()
+        r = QHBoxLayout(card)
+        r.setContentsMargins(16, 12, 16, 12)
+        r.addWidget(QLabel("目标 SPT 版本"))
+        self.migration_spt = QComboBox()
+        self.migration_spt.setEditable(True)
+        self.migration_spt.addItems(("5.0.0", "4.1.7", "4.1.6", "4.0.12", "3.11.4"))
+        self.migration_spt.setCurrentText(DEFAULT_SPT_VERSION)
+        self.migration_spt.setFixedWidth(140)
+        self.migration_import_btn = self._button("导入旧版清单 JSON…", True)
+        self.migration_check_btn = self._button("校验全部", True)
+        self.migration_download_btn = self._button("下载选中（仅兼容项）")
+        r.addWidget(self.migration_spt)
+        r.addWidget(self.migration_import_btn)
+        r.addWidget(self.migration_check_btn)
+        r.addWidget(self.migration_download_btn)
+        r.addStretch(1)
+        lay.addWidget(card)
+        self.migration_summary = QLabel("尚未导入清单")
+        self.migration_summary.setObjectName("hint")
+        self.migration_summary.setWordWrap(True)
+        lay.addWidget(self.migration_summary)
+        self.migration_table = QTableWidget(0, 6)
+        self.migration_table.setHorizontalHeaderLabels(("选择", "Mod 名称", "端", "目标版本", "兼容状态", "说明"))
+        self.migration_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.migration_table.verticalHeader().setVisible(False)
+        for idx, width in enumerate((50, 210, 70, 110, 100, 280)):
+            self.migration_table.setColumnWidth(idx, width)
+        lay.addWidget(self.migration_table)
+        lay.addStretch(1)
+        self.pages.addWidget(p)
+
+    # ---------------- 信号连接 ----------------
+
+    def _connect_signals(self) -> None:
+        self.sidebar.nav_group.idClicked.connect(self._on_nav_changed)
+        self.scan_btn.clicked.connect(self._on_scan)
+        self.adopt_btn.clicked.connect(self._on_adopt_installed)
+        self.export_installed_btn.clicked.connect(self._on_export_installed)
+        self.import_btn.clicked.connect(self._on_import_manifest)
+        self.save_btn.clicked.connect(self._on_save_manifest)
+        self.add_row_btn.clicked.connect(self._add_manifest_row)
+        self.del_row_btn.clicked.connect(self._delete_manifest_rows)
+        self.export_manifest_btn.clicked.connect(self._on_export_manifest)
+        self.check_btn.clicked.connect(self._on_check_manifest)
+        self.pick_download_dir_btn.clicked.connect(self._on_pick_download_dir)
+        self.refresh_downloaded_btn.clicked.connect(self._refresh_downloaded_library)
+        self.downloaded_tabs.idClicked.connect(lambda _id: self._refresh_downloaded_library())
+        self.forge_search_btn.clicked.connect(self._on_forge_search)
+        self.forge_query.returnPressed.connect(self._on_forge_search)
+        self.forge_link.linkActivated.connect(lambda _url: QDesktopServices.openUrl(QUrl(FORGE_MODS_URL)))
+        self.download_selected_btn.clicked.connect(self._on_download_selected_online)
+        self.migration_import_btn.clicked.connect(self._on_migration_import)
+        self.migration_check_btn.clicked.connect(self._on_migration_check)
+        self.migration_download_btn.clicked.connect(self._on_migration_download)
+        self.cancel_btn.clicked.connect(self._on_cancel)
+
+    def _on_nav_changed(self, *_args) -> None:
+        key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "local")
+        index = {"local": 0, "downloaded": 1, "online": 2, "migration": 3}.get(key, 0)
+        self.pages.setCurrentIndex(index)
+
+    # ---------------- 本地清单 ----------------
+
+    def _on_scan(self) -> None:
+        path = self.game_dir.value()
+        if not path or not path.is_dir():
+            QMessageBox.information(self, "请选择目录", "请先选择已解压好的 SPT 游戏版本目录。")
+            return
+        try:
+            mods = scan_installed_mods(path)
+            builtin = len(scan_installed_mods(path, include_builtin=True)) - len(mods)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "扫描失败", str(exc))
+            return
+        self.installed_mods = mods
+        self.installed_table.setRowCount(0)
+        for mod in mods:
+            row = self.installed_table.rowCount()
+            self.installed_table.insertRow(row)
+            for col, value in enumerate((mod.name, SIDE_LABELS.get(mod.side, mod.side), mod.version, mod.path)):
+                self.installed_table.setItem(row, col, QTableWidgetItem(value))
+        suffix = f"（已忽略 {builtin} 个内置组件）" if builtin else ""
+        self.scan_summary.setText(f"发现 {len(mods)} 个第三方 Mod{suffix}")
+        self.log_console.append(f"扫描完成：{path} → {len(mods)} 个第三方 Mod{suffix}", "ok")
+        if self.game_dir.value():
+            self.settings.setValue("game_dir", str(self.game_dir.value()))
+            info = detect_from_deployment(self.game_dir.value())
+            if info.spt:
+                self.spt_version_input.setCurrentText(info.spt[:5] if len(info.spt) >= 5 else info.spt)
+                self.log_console.append(f"从部署目录识别到 SPT 版本：{info.spt}", "info")
+
+    def _on_adopt_installed(self) -> None:
+        reqs = requirements_from_installed(self.installed_mods)
+        self._populate_manifest(reqs)
+        self.mod_manifest_dirty = True
+        self._on_save_manifest()
+        self.log_console.append(f"已将 {len(reqs)} 个 Mod 设为常用清单", "ok")
+
+    def _on_export_installed(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "导出扫描结果", "", "JSON (*.json)")
+        if path:
+            doc = build_document(requirements_from_installed(self.installed_mods))
+            save_mod_list(Path(path), doc)
+
+    def _populate_manifest(self, reqs: list[ModRequirement]) -> None:
+        self.manifest_table.blockSignals(True)
+        self.manifest_table.setRowCount(0)
+        for req in reqs:
+            row = self.manifest_table.rowCount()
+            self.manifest_table.insertRow(row)
+            forge_id = ""
+            m = re.search(r"#(\d+)", req.note or "")
+            if m:
+                forge_id = m.group(1)
+            for col, value in enumerate((req.name, req.side, req.version, forge_id)):
+                self.manifest_table.setItem(row, col, QTableWidgetItem(value))
+        self.manifest_table.blockSignals(False)
+        self.manifest_summary.setText(f"当前清单：{len(reqs)} 条 · {self.mod_manifest_path}")
+
+    def _load_manifest_into_table(self) -> None:
+        if not self.mod_manifest_path.is_file():
+            return
+        try:
+            doc = load_mod_list(self.mod_manifest_path)
+        except ValueError as exc:
+            self._manifest_load_failed = True
+            self.log_console.append(f"读取常用 Mod 清单失败：{exc}", "warn")
+            return
+        self._manifest_load_failed = False
+        self._populate_manifest(doc.mods)
+
+    def _collect_manifest(self) -> list[ModRequirement]:
+        reqs: list[ModRequirement] = []
+        for row in range(self.manifest_table.rowCount()):
+            name = (self.manifest_table.item(row, 0).text() if self.manifest_table.item(row, 0) else "").strip()
+            if not name:
+                continue
+            side = (self.manifest_table.item(row, 1).text() if self.manifest_table.item(row, 1) else "any").strip()
+            version = (self.manifest_table.item(row, 2).text() if self.manifest_table.item(row, 2) else "").strip()
+            forge_id = (self.manifest_table.item(row, 3).text() if self.manifest_table.item(row, 3) else "").strip()
+            note = f"Forge Mod #{forge_id}" if forge_id.isdigit() else ""
+            reqs.append(ModRequirement(name=name, side=side, version=version, note=note))
+        return reqs
+
+    def _on_manifest_changed(self, *_args) -> None:
+        self.mod_manifest_dirty = True
+
+    def _add_manifest_row(self) -> None:
+        row = self.manifest_table.rowCount()
+        self.manifest_table.insertRow(row)
+        for col in range(4):
+            self.manifest_table.setItem(row, col, QTableWidgetItem(""))
+        self.mod_manifest_dirty = True
+
+    def _delete_manifest_rows(self) -> None:
+        for row in sorted({i.row() for i in self.manifest_table.selectedIndexes()}, reverse=True):
+            self.manifest_table.removeRow(row)
+        self.mod_manifest_dirty = True
+
+    def _on_import_manifest(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "导入 Mod 清单 JSON", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            doc = load_mod_list(Path(path))
+        except ValueError as exc:
+            QMessageBox.warning(self, "导入失败", str(exc))
+            return
+        self._populate_manifest(doc.mods)
+        self.mod_manifest_dirty = True
+        self._on_save_manifest()
+        self.log_console.append(f"已导入清单：{len(doc.mods)} 条 ← {path}", "ok")
+        self.imported_requirements = doc.mods
+        self._populate_migration_table(doc.mods)
+
+    def _on_save_manifest(self) -> None:
+        doc = build_document(self._collect_manifest())
+        try:
+            save_mod_list(self.mod_manifest_path, doc)
+        except OSError as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        self.mod_manifest_dirty = False
+        self.manifest_summary.setText(f"当前清单：{len(doc.mods)} 条 · 已保存 ✓")
+
+    def _on_export_manifest(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "导出清单 JSON", "", "JSON (*.json)")
+        if path:
+            save_mod_list(Path(path), build_document(self._collect_manifest()))
+
+    def _on_check_manifest(self) -> None:
+        results = check_requirements(self._collect_manifest(), self.installed_mods)
+        self.check_results = results
+        self.check_table.setRowCount(0)
+        for res in results:
+            row = self.check_table.rowCount()
+            self.check_table.insertRow(row)
+            for col, value in enumerate(
+                (res.requirement.name, res.requirement.side, res.status, res.message)
+            ):
+                self.check_table.setItem(row, col, QTableWidgetItem(value))
+        summary = summarize_results(results)
+        self.check_summary.setText(
+            f"共 {summary['total']} 条：已安装 {summary['installed']}，未安装 {summary['missing']}，"
+            f"部分 {summary['partial']}，版本不一致 {summary['version_mismatch']}"
+        )
+
+    # ---------------- 已下载库 ----------------
+
+    def _on_pick_download_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "选择下载保存目录", str(self.download_dir))
+        if chosen:
+            self.download_dir = Path(chosen)
+            self.download_dir_input.setText(str(chosen))
+            self.settings.setValue("download_dir", str(chosen))
+            self._refresh_downloaded_library()
+
+    def _refresh_downloaded_library(self) -> None:
+        self.download_dir = Path(self.download_dir_input.text().strip() or self._default_download_dir())
+        self.downloaded_library = load_library(self.download_dir)
+        side = "all"
+        if self.tab_client.isChecked():
+            side = "client"
+        elif self.tab_server.isChecked():
+            side = "server"
+        items = self.downloaded_library.by_side(side)
+        self.downloaded_table.setRowCount(0)
+        for mod in items:
+            row = self.downloaded_table.rowCount()
+            self.downloaded_table.insertRow(row)
+            for col, value in enumerate(
+                (mod.name, mod.version, mod.side, mod.spt_version_constraint, mod.file_path, mod.sha256[:12])
+            ):
+                self.downloaded_table.setItem(row, col, QTableWidgetItem(value))
+        self.downloaded_summary.setText(f"共 {len(items)} 个（总库 {len(self.downloaded_library.mods)} 个）")
+
+    # ---------------- Forge 在线查询与下载 ----------------
+
+    def _current_spt_version(self) -> str:
+        return self.spt_version_input.currentText().strip() or DEFAULT_SPT_VERSION
+
+    def _on_forge_search(self) -> None:
+        if self.lookup_worker and self.lookup_worker.isRunning():
+            self.log_console.append("已有查询任务正在进行，请稍候", "warn")
+            return
+        query = self.forge_query.text().strip()
+        spt = self._current_spt_version()
+        self.online_summary.setText(f"正在查询 Forge（SPT {spt}）…")
+        self.lookup_worker = ModLookupWorker(query, spt, self)
+        self.lookup_worker.finished_lookup.connect(self._on_lookup_finished)
+        self.lookup_worker.start()
+
+    def _on_lookup_finished(self, rows: list, err: str) -> None:
+        self.lookup_worker = None
+        if err:
+            self.online_summary.setText(f"Forge 查询失败：{err}")
+            self.log_console.append(f"Forge 查询失败：{err}", "error")
+            return
+        self.lookup_rows = rows
+        self.online_table.setRowCount(0)
+        spt = self._current_spt_version()
+        for mod, compat_list in rows:
+            row = self.online_table.rowCount()
+            self.online_table.insertRow(row)
+            best = next((c for c in compat_list if c.compatible), None)
+            sides = best.sides if best else ()
+            side_text = "/".join(sides) if sides else "待识别"
+            status = "✓ 兼容" if best else "✗ 无兼容版本"
+            for col, value in enumerate(
+                (mod.name, best.version.version if best else "-",
+                 best.version.spt_version_constraint if best else "-",
+                 side_text, status, mod.owner)
+            ):
+                self.online_table.setItem(row, col, QTableWidgetItem(value))
+            self.online_table.item(row, 0).setData(Qt.ItemDataRole.UserRole, mod.id)
+        self.online_summary.setText(
+            f"找到 {len(rows)} 个 Mod · 当前 SPT {spt}；版本一致/兼容的会自动跳过重复检查，不兼容的已标记"
+        )
+        self.log_console.append(f"Forge 查询完成：{len(rows)} 个 Mod，SPT {spt}", "ok")
+
+    def _on_download_selected_online(self) -> None:
+        selected = {i.row() for i in self.online_table.selectedIndexes()}
+        if not selected:
+            QMessageBox.information(self, "未选择", "请先在列表中选择要下载的 Mod。")
+            return
+        spt = self._current_spt_version()
+        queued: list[tuple[ForgeMod, ForgeVersion, str]] = []
+        for row in sorted(selected):
+            mod_id = self.online_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            pair = next(((m, c) for m, c in self.lookup_rows if m.id == mod_id), None)
+            if not pair:
+                continue
+            mod, compat_list = pair
+            best = next((c for c in compat_list if c.compatible), None)
+            if best is None:
+                self.log_console.append(f"跳过 {mod.name}：没有兼容 SPT {spt} 的版本", "warn")
+                continue
+            # 已下载同一版本 → 跳过重复下载
+            if any(
+                d.mod_id == mod.id and d.version == best.version.version and Path(d.file_path).is_file()
+                for d in self.downloaded_library.mods
+            ):
+                self.log_console.append(f"跳过 {mod.name} {best.version.version}：已下载且文件存在", "info")
+                continue
+            queued.append((mod, best.version.version, best.sides[0] if best.sides else ""))
+        if not queued:
+            self.log_console.append("没有需要下载的兼容 Mod", "info")
+            return
+        self._start_download_queue(queued)
+
+    def _start_download_queue(self, queue: list[tuple[ForgeMod, ForgeVersion | str, str]]) -> None:
+        """queue 元素：(ForgeMod, ForgeVersion 或 目标版本号字符串, 已知端)。"""
+        self._download_queue = list(queue)
+        self._download_index = 0
+        self.cancel_btn.setEnabled(True)
+        self._start_next_download()
+
+    def _start_next_download(self) -> None:
+        if getattr(self, "_download_index", 0) >= len(getattr(self, "_download_queue", [])):
+            self.cancel_btn.setEnabled(False)
+            self.progress_label.setText("全部下载完成")
+            self._refresh_downloaded_library()
+            self.log_console.append("下载队列完成", "ok")
+            return
+        mod, target, known_side = self._download_queue[self._download_index]
+        try:
+            if isinstance(target, ForgeVersion):
+                version = target
+            else:
+                versions = get_mod_versions(mod.id)
+                version = next((v for v in versions if v.version == target), None)
+                if version is None:
+                    raise RuntimeError(f"未找到 {mod.name} 的版本 {target}")
+        except Exception as exc:  # noqa: BLE001
+            self.log_console.append(f"查询 {mod.name} 版本失败：{exc}", "error")
+            self._download_index += 1
+            self._start_next_download()
+            return
+        self.download_worker = DownloadWorker(mod, version, self.download_dir, known_side, self)
+        self.download_worker.status.connect(self._on_download_progress)
+        self.download_worker.finished_download.connect(
+            lambda item, err, m=mod, v=version: self._on_one_download_finished(m, v, item, err)
+        )
+        self.progress_label.setText(f"下载 {mod.name} {version.version}…")
+        self.log_console.append(f"开始下载：{mod.name} {version.version}（SPT {version.spt_version_constraint}）", "info")
+        self.download_worker.start()
+
+    def _on_download_progress(self, pct: float, label: str) -> None:
+        self.progress.setValue(int(pct))
+        self.progress_label.setText(label)
+
+    def _on_one_download_finished(self, mod: ForgeMod, version: ForgeVersion, item, err: str) -> None:
+        self.download_worker = None
+        self.progress.setValue(100)
+        if err:
+            self.log_console.append(f"下载失败 {mod.name} {version.version}：{err}", "error")
+        elif isinstance(item, DownloadedMod):
+            self.log_console.append(
+                f"已下载并归类：{item.name} {item.version} → {item.side} / {Path(item.file_path).name}", "ok"
+            )
+        self._download_index += 1
+        self._start_next_download()
+
+    def _on_cancel(self) -> None:
+        if self.lookup_worker and self.lookup_worker.isRunning():
+            self.lookup_worker.cancel()
+        if self.download_worker and self.download_worker.isRunning():
+            self.download_worker.cancel()
+            self.cancel_btn.setEnabled(False)
+            self.progress_label.setText("正在取消下载…")
+
+    # ---------------- 版本迁移 ----------------
+
+    def _on_migration_import(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "导入旧版本 Mod 清单", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            doc = load_mod_list(Path(path))
+        except ValueError as exc:
+            QMessageBox.warning(self, "导入失败", str(exc))
+            return
+        self.imported_requirements = doc.mods
+        self._populate_manifest(doc.mods)
+        self._populate_migration_table(doc.mods)
+        self.migration_summary.setText(
+            f"已导入旧版清单 {len(doc.mods)} 条（原游戏 {doc.game_version or '未知'} / SPT {doc.spt_version or '未知'}）；"
+            "请设置目标 SPT 版本后点「校验全部」"
+        )
+        self.log_console.append(f"已导入迁移清单：{len(doc.mods)} 条 ← {path}", "ok")
+
+    def _populate_migration_table(self, reqs: list[ModRequirement]) -> None:
+        self.migration_table.setRowCount(0)
+        for req in reqs:
+            row = self.migration_table.rowCount()
+            self.migration_table.insertRow(row)
+            chk = QTableWidgetItem("")
+            chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            chk.setCheckState(Qt.CheckState.Unchecked)
+            self.migration_table.setItem(row, 0, chk)
+            for col, value in enumerate((req.name, req.side, req.version or "-", "待校验", "尚未校验"), start=1):
+                self.migration_table.setItem(row, col, QTableWidgetItem(value))
+
+    def _on_migration_check(self) -> None:
+        if not self.imported_requirements:
+            QMessageBox.information(self, "清单为空", "请先导入旧版本的 Mod 清单 JSON。")
+            return
+        spt = self.migration_spt.currentText().strip() or DEFAULT_SPT_VERSION
+        if parse_spt_version(spt) is None:
+            QMessageBox.warning(self, "版本无效", "请输入形如 5.0.0 的 SPT 版本号。")
+            return
+        self.migration_summary.setText(f"正在校验 {len(self.imported_requirements)} 个 Mod 对 SPT {spt} 的兼容性…")
+        ok_count = 0
+        bad_count = 0
+        for row, req in enumerate(self.imported_requirements):
+            mod_id = None
+            m = re.search(r"#(\d+)", req.note or "")
+            if m:
+                mod_id = int(m.group(1))
+            try:
+                if mod_id is None:
+                    found, _ = search_mods(req.name, per_page=5)
+                    match = next((x for x in found if x.name.lower() == req.name.lower()), found[0] if found else None)
+                    mod_id = match.id if match else None
+                version = None
+                reason = "Forge 未找到对应 Mod"
+                if mod_id is not None:
+                    versions = get_mod_versions(mod_id)
+                    version = best_compatible_version(versions, spt)
+                    if version is None:
+                        constraints = sorted({v.spt_version_constraint for v in versions if v.spt_version_constraint})
+                        reason = f"无兼容 SPT {spt} 的版本（已有：{', '.join(constraints[:4]) or '未知'}）"
+                    else:
+                        ok, reason = matches_constraint(version.spt_version_constraint, spt)
+            except Exception as exc:  # noqa: BLE001
+                version = None
+                reason = f"查询失败：{exc}"
+            self.migration_table.item(row, 3).setText(version.version if version else "-")
+            status_item = self.migration_table.item(row, 4)
+            status_item.setText("✓ 可下载" if version else "✗ 不兼容")
+            status_item.setForeground(Qt.GlobalColor.green if version else Qt.GlobalColor.red)
+            self.migration_table.item(row, 5).setText(reason)
+            if version:
+                ok_count += 1
+                self.migration_table.item(row, 0).setCheckState(Qt.CheckState.Checked)
+            else:
+                bad_count += 1
+                self.migration_table.item(row, 0).setCheckState(Qt.CheckState.Unchecked)
+        self.migration_summary.setText(
+            f"校验完成（目标 SPT {spt}）：兼容 {ok_count} 个，不兼容/未找到 {bad_count} 个；仅兼容项已默认勾选"
+        )
+        self.log_console.append(
+            f"迁移校验完成：SPT {spt}，兼容 {ok_count} 个，不兼容 {bad_count} 个", "ok"
+        )
+
+    def _on_migration_download(self) -> None:
+        spt = self.migration_spt.currentText().strip() or DEFAULT_SPT_VERSION
+        queue: list[tuple[ForgeMod, ForgeVersion, str]] = []
+        for row, req in enumerate(self.imported_requirements):
+            chk = self.migration_table.item(row, 0)
+            if chk is None or chk.checkState() != Qt.CheckState.Checked:
+                continue
+            if (self.migration_table.item(row, 4).text() or "").startswith("✗"):
+                continue
+            target_ver = self.migration_table.item(row, 3).text()
+            m = re.search(r"#(\d+)", req.note or "")
+            try:
+                mod = get_mod_from_id(int(m.group(1))) if m else None
+                if mod is None:
+                    found, _ = search_mods(req.name, per_page=5)
+                    mod = next((x for x in found if x.name.lower() == req.name.lower()), None)
+                if mod is None:
+                    continue
+                version = next((v for v in get_mod_versions(mod.id) if v.version == target_ver), None)
+                if version is None or not matches_constraint(version.spt_version_constraint, spt)[0]:
+                    self.log_console.append(f"跳过 {req.name}：版本不符合 SPT {spt} 要求", "warn")
+                    continue
+                if any(
+                    d.mod_id == mod.id and d.version == version.version and Path(d.file_path).is_file()
+                    for d in self.downloaded_library.mods
+                ):
+                    self.log_console.append(f"跳过 {mod.name} {version.version}：已下载", "info")
+                    continue
+                side = req.side if req.side in ("client", "server") else ""
+                queue.append((mod, version, side))
+            except Exception as exc:  # noqa: BLE001
+                self.log_console.append(f"准备下载 {req.name} 失败：{exc}", "error")
+        if not queue:
+            QMessageBox.information(self, "无可下载项", "请勾选兼容的 Mod，或先点「校验全部」。")
+            return
+        self._start_download_queue(queue)
+
+    # ---------------- 设置与关闭 ----------------
+
+    def _load_settings(self) -> None:
+        s = self.settings
+        for key, widget in (
+            ("game_dir", self.game_dir),
+            ("download_dir", self.download_dir_input),
+        ):
+            value = s.value(key)
+            if isinstance(value, str) and value:
+                widget.setText(value)
+        if isinstance(s.value("download_dir"), str):
+            self.download_dir = Path(str(s.value("download_dir")))
+        for key, widget in (("spt_version", self.spt_version_input), ("migration_spt", self.migration_spt)):
+            value = s.value(key)
+            if isinstance(value, str) and value:
+                widget.setCurrentText(value)
+
+    def _save_settings(self) -> None:
+        s = self.settings
+        s.setValue("game_dir", self.game_dir.text())
+        s.setValue("download_dir", self.download_dir_input.text())
+        s.setValue("spt_version", self.spt_version_input.currentText())
+        s.setValue("migration_spt", self.migration_spt.currentText())
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        if (
+            (self.lookup_worker and self.lookup_worker.isRunning())
+            or (self.download_worker and self.download_worker.isRunning())
+        ):
+            self._close_requested = True
+            self._on_cancel()
+            event.ignore()
+            return
+        self._save_settings()
+        if not self._manifest_load_failed and (
+            self.manifest_table.rowCount() > 0 or self.mod_manifest_path.is_file()
+        ):
+            self._on_save_manifest()
+        super().closeEvent(event)
+
+
+# ---------------------------------------------------------------- 辅助
+
+import re  # noqa: E402
+
+
+def get_mod_from_id(mod_id: int) -> ForgeMod | None:
+    from eft_mod_manager.core.forge_api import get_mod, ForgeApiError
+
+    try:
+        return get_mod(mod_id)
+    except ForgeApiError:
+        return None
+
+
+__all__ = ["MainWindow", "DownloadWorker", "ModLookupWorker"]

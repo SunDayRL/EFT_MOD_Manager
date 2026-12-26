@@ -1,0 +1,64 @@
+# EFT MOD Manager
+
+面向 **SPT / SPTushonka** 的 Mod 管理器（PyQt6），从 `spt-deploy-studio` 独立出来，专注 Mod 清单、Forge 下载与版本兼容校验。
+
+## 功能
+
+- **本地 Mod 清单**：扫描已部署版本目录的客户端 Mod（`BepInEx\plugins`）与服务端 Mod（`SPT\user\mods`），默认自动过滤离线版自带组件（SPTushonka / BepInEx / Fika 等），只列出用户自己安装的第三方 Mod；支持扫描、设为常用清单、手动维护、导入导出 JSON、按清单核对安装状态。
+- **已下载 Mod 分类**：下载归档按 `client` / `server` / `other` 自动分目录保存，并记录版本、SPT 约束、SHA256；可切换查看全部/客户端/服务端。
+- **Forge 在线库**：对接 [Forge 官方公开 API](https://sp-mod.com/developers)（`https://sp-mod.com/api/v0`，无需认证），按关键词搜索 Mod，读取版本历史、SemVer 兼容约束（`~5.0.0`、`^4.0.0` 等）与文件树判断客户端/服务端归属；自动选择最新兼容当前 SPT 版本的版本，已下载且文件存在的同版本会跳过重复下载。
+- **换版本迁移**：导入旧版本 Mod 清单 JSON，设置目标 SPT 版本后一键校验全部；符合新版本要求的默认勾选并可直接下载，不符合的标红并说明约束原因，不会误下载。
+
+## 开发环境
+
+与 `spt-deploy-studio` 一致，使用 Poetry + PyCharm：
+
+```powershell
+poetry install
+poetry run eft-mod-manager
+poetry run pytest
+```
+
+## 打包为 exe（由用户自行执行）
+
+本项目提供打包脚本与 spec，但**不会在构建时自动编译**：
+
+```powershell
+poetry run build-exe
+# 或
+poetry run pyinstaller EFT_MOD_Manager.spec --noconfirm
+```
+
+产物：`dist\EFT_MOD_Manager.exe`（单文件、无控制台、自定义图标 `assets\icon.ico`）。
+
+## 目录结构
+
+```text
+EFT_MOD_Manager/
+├── pyproject.toml
+├── EFT_MOD_Manager.spec
+├── README.md
+├── assets/icon.ico
+├── scripts/build_exe.py
+├── eft_mod_manager/
+│   ├── __main__.py
+│   ├── constants.py
+│   ├── core/
+│   │   ├── forge_api.py       # Forge API 客户端
+│   │   ├── version_match.py   # SemVer 约束匹配与客户端/服务端识别
+│   │   ├── mod_downloader.py  # 下载、SHA256、分类归档
+│   │   ├── modlist.py         # 本地扫描、清单、比对、导入导出、内置过滤
+│   │   ├── version_detect.py  # EFT/SPT/Fika 版本识别
+│   │   ├── archive.py
+│   │   └── environment.py
+│   └── ui/
+│       ├── main_window.py
+│       ├── widgets.py
+│       └── theme.py
+└── tests/
+```
+
+## 参考
+
+- [The Forge（sp-mod.com）](https://sp-mod.com/)
+- [Forge API 文档](https://sp-mod.com/developers)
