@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStackedWidget,
     QTableWidget,
@@ -247,6 +248,7 @@ class MainWindow(QMainWindow):
         self._fit_pair_height(self.installed_client_table, self.installed_server_table)
         self._fit_pair_height(self.downloaded_client_table, self.downloaded_server_table)
         self._fit_migration_table()
+        self._sync_scroll_height()
 
     # ---------------- 基础路径 ----------------
 
@@ -293,8 +295,15 @@ class MainWindow(QMainWindow):
         c_layout.setContentsMargins(18, 14, 18, 14)
         c_layout.setSpacing(12)
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.pages = QStackedWidget()
-        c_layout.addWidget(self.pages, 1)
+        # 宽度铺满，高度按各页实际内容，超出时可滚动、到底无多余空白
+        self.pages.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        scroll.setWidget(self.pages)
+        c_layout.addWidget(scroll, 1)
 
         bar = QHBoxLayout()
         bar.setSpacing(10)
@@ -357,6 +366,7 @@ class MainWindow(QMainWindow):
 
     def _build_local_page(self) -> None:
         p = QWidget()
+        p.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         lay = QVBoxLayout(p)
         self._section(lay, "1. 已部署目录扫描（自动忽略离线版自带组件）")
         self.game_dir = FieldCard(
@@ -435,7 +445,7 @@ class MainWindow(QMainWindow):
         crow.addWidget(self.check_summary, 1)
         lay.addLayout(crow)
         self.check_table = self._table(("Mod", "端", "状态", "说明"), (220, 70, 100, 380))
-        lay.addWidget(self.check_table, 1)
+        lay.addWidget(self.check_table)
         self.pages.addWidget(p)
 
     def _add_column(
@@ -465,13 +475,16 @@ class MainWindow(QMainWindow):
         )
         left.setFixedHeight(height)
         right.setFixedHeight(height)
+        self._sync_scroll_height()
 
     def _fit_migration_table(self) -> None:
         height = self._table_height(self.migration_table, self.migration_table.rowCount(), min_rows=2, max_height=220)
         self.migration_table.setFixedHeight(height)
+        self._sync_scroll_height()
 
     def _build_downloaded_page(self) -> None:
         p = QWidget()
+        p.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         lay = QVBoxLayout(p)
         info = QLabel(
             "一步闭环：从程序缓存或 JSON 加载旧版清单 → 设置目标 SPT 版本并校验 → 下载兼容项 → "
@@ -568,11 +581,11 @@ class MainWindow(QMainWindow):
         self.downloaded_summary = QLabel("0 个")
         self.downloaded_summary.setObjectName("hint")
         lay.addWidget(self.downloaded_summary)
-        lay.addStretch(1)
         self.pages.addWidget(p)
 
     def _build_online_page(self) -> None:
         p = QWidget()
+        p.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QVBoxLayout(p)
         card = self._card()
         r = QHBoxLayout(card)
@@ -642,6 +655,21 @@ class MainWindow(QMainWindow):
         key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "local")
         index = {"local": 0, "downloaded": 1, "online": 2}.get(key, 0)
         self.pages.setCurrentIndex(index)
+        self._sync_scroll_height()
+
+    def _sync_scroll_height(self) -> None:
+        """让滚动区高度贴合当前页内容，滚动到底正好是最后一行，不多出空白。"""
+        key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "local")
+        if key == "online":
+            self.pages.setMinimumHeight(0)
+            self.pages.setMaximumHeight(16777215)
+            return
+        current = self.pages.currentWidget()
+        self.pages.setFixedHeight(max(1, current.sizeHint().height()))
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._sync_scroll_height()
 
     # ---------------- 本地清单 ----------------
 
@@ -950,6 +978,10 @@ class MainWindow(QMainWindow):
                 (res.requirement.name, res.requirement.side, res.status, res.message)
             ):
                 self.check_table.setItem(row, col, QTableWidgetItem(value))
+        self.check_table.setFixedHeight(
+            self._table_height(self.check_table, self.check_table.rowCount(), min_rows=4, max_height=400)
+        )
+        self._sync_scroll_height()
         summary = summarize_results(results)
         self.check_summary.setText(
             f"共 {summary['total']} 条：已安装 {summary['installed']}，未安装 {summary['missing']}，"
