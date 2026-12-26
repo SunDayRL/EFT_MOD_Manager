@@ -159,6 +159,57 @@ class DownloadWorker(QThread):
             self.finished_download.emit(None, str(exc))
 
 
+class MigrationCheckWorker(QThread):
+    """后台逐项校验清单中的 Mod 是否兼容目标 SPT 版本。"""
+
+    item_done = pyqtSignal(int, str, str, str)  # row, target_version, status, reason
+    progress = pyqtSignal(int, int, str)  # done, total, current_mod_name
+    finished_check = pyqtSignal(int, int)  # ok_count, bad_count
+
+    def __init__(self, reqs: list[ModRequirement], spt_version: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.reqs = list(reqs)
+        self.spt = spt_version
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def run(self) -> None:
+        ok_count = bad_count = 0
+        total = len(self.reqs)
+        for row, req in enumerate(self.reqs):
+            if self._cancel.is_set():
+                break
+            self.progress.emit(row, total, req.name)
+            try:
+                m = re.search(r"#(\d+)", req.note or "")
+                mod_id = int(m.group(1)) if m else None
+                if mod_id is None:
+                    match = MainWindow._find_forge_mod(req)
+                    mod_id = match.id if match else None
+                version = None
+                reason = "Forge 未找到对应 Mod"
+                if mod_id is not None:
+                    versions = get_mod_versions(mod_id)
+                    version = best_compatible_version(versions, self.spt)
+                    if version is None:
+                        constraints = sorted({v.spt_version_constraint for v in versions if v.spt_version_constraint})
+                        reason = f"无兼容 SPT {self.spt} 的版本（已有：{', '.join(constraints[:4]) or '未知'}）"
+                    else:
+                        _, reason = matches_constraint(version.spt_version_constraint, self.spt)
+            except Exception as exc:  # noqa: BLE001
+                version = None
+                reason = f"查询失败：{exc}"
+            self.item_done.emit(row, version.version if version else "-", "✓ 可下载" if version else "✗ 不兼容", reason)
+            if version:
+                ok_count += 1
+            else:
+                bad_count += 1
+            self.progress.emit(row + 1, total, req.name)
+        self.finished_check.emit(ok_count, bad_count)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -178,6 +229,7 @@ class MainWindow(QMainWindow):
         self.lookup_rows: list[tuple[ForgeMod, list[ForgeVersionCompat]]] = []
         self.lookup_worker: ModLookupWorker | None = None
         self.download_worker: DownloadWorker | None = None
+        self.check_worker: MigrationCheckWorker | None = None
         self.download_dir = self._default_download_dir()
         self.mod_manifest_path = self._default_manifest_path()
         self.mod_manifest_dirty = False
@@ -327,6 +379,9 @@ class MainWindow(QMainWindow):
         row.addWidget(self.export_installed_btn)
         row.addWidget(self.scan_summary, 1)
         lay.addLayout(row)
+        self.adopt_hint = QLabel("")
+        self.adopt_hint.setObjectName("hint")
+        lay.addWidget(self.adopt_hint)
         split_row = QHBoxLayout()
         split_row.setSpacing(12)
         lay.addLayout(split_row)
@@ -592,18 +647,26 @@ class MainWindow(QMainWindow):
     def _update_adopt_button_state(self, mods: list[InstalledMod]) -> None:
         if not self._adopted_signature:
             self.adopt_btn.setEnabled(bool(mods))
+            self.adopt_btn.setText("设为常用清单")
             self.adopt_btn.setToolTip(
                 "用当前扫描到的已安装 Mod 替换「我的常用 Mod 清单」"
                 if mods
                 else "请先扫描已安装 Mod，再设为常用清单"
             )
+            self.adopt_hint.setText("")
             return
         changed = bool(mods) and self._installed_signature(mods) != self._adopted_signature
         self.adopt_btn.setEnabled(changed)
+        self.adopt_btn.setText("更新常用清单（有增删）" if changed else "✓ 已同步常用清单")
         self.adopt_btn.setToolTip(
             "检测到已安装 Mod 有新增或删除，点击更新「我的常用 Mod 清单」"
             if changed
             else "常用清单已与当前扫描结果同步（重新扫描后若有 Mod 增删会自动启用）"
+        )
+        self.adopt_hint.setText(
+            "● 已安装 Mod 有变化，可点击「更新常用清单（有增删）」同步"
+            if changed
+            else "✓ 常用清单已是最新，无需重复设置（重新扫描后自动检测 Mod 增删）"
         )
 
     def _on_scan(self) -> None:
@@ -1089,6 +1152,9 @@ class MainWindow(QMainWindow):
     def _on_cancel(self) -> None:
         if self.lookup_worker and self.lookup_worker.isRunning():
             self.lookup_worker.cancel()
+        if self.check_worker and self.check_worker.isRunning():
+            self.check_worker.cancel()
+            self.progress_label.setText("正在取消校验…")
         if self.download_worker and self.download_worker.isRunning():
             self.download_worker.cancel()
             self.cancel_btn.setEnabled(False)
@@ -1135,49 +1201,54 @@ class MainWindow(QMainWindow):
         if not self.imported_requirements:
             QMessageBox.information(self, "清单为空", "请先导入旧版本的 Mod 清单 JSON。")
             return
+        if self.check_worker and self.check_worker.isRunning():
+            return
         spt = self.migration_spt.currentText().strip() or DEFAULT_SPT_VERSION
         if parse_spt_version(spt) is None:
             QMessageBox.warning(self, "版本无效", "请输入形如 5.0.0 的 SPT 版本号。")
             return
-        self.migration_summary.setText(f"正在校验 {len(self.imported_requirements)} 个 Mod 对 SPT {spt} 的兼容性…")
-        ok_count = 0
-        bad_count = 0
-        for row, req in enumerate(self.imported_requirements):
-            mod_id = None
-            m = re.search(r"#(\d+)", req.note or "")
-            if m:
-                mod_id = int(m.group(1))
-            try:
-                if mod_id is None:
-                    match = self._find_forge_mod(req)
-                    mod_id = match.id if match else None
-                version = None
-                reason = "Forge 未找到对应 Mod"
-                if mod_id is not None:
-                    versions = get_mod_versions(mod_id)
-                    version = best_compatible_version(versions, spt)
-                    if version is None:
-                        constraints = sorted({v.spt_version_constraint for v in versions if v.spt_version_constraint})
-                        reason = f"无兼容 SPT {spt} 的版本（已有：{', '.join(constraints[:4]) or '未知'}）"
-                    else:
-                        ok, reason = matches_constraint(version.spt_version_constraint, spt)
-            except Exception as exc:  # noqa: BLE001
-                version = None
-                reason = f"查询失败：{exc}"
-            self.migration_table.item(row, 3).setText(version.version if version else "-")
-            status_item = self.migration_table.item(row, 4)
-            status_item.setText("✓ 可下载" if version else "✗ 不兼容")
-            status_item.setForeground(Qt.GlobalColor.green if version else Qt.GlobalColor.red)
-            self.migration_table.item(row, 5).setText(reason)
-            if version:
-                ok_count += 1
-                self.migration_table.item(row, 0).setCheckState(Qt.CheckState.Checked)
-            else:
-                bad_count += 1
-                self.migration_table.item(row, 0).setCheckState(Qt.CheckState.Unchecked)
+        self._populate_migration_table(self.imported_requirements)
+        self.migration_check_btn.setEnabled(False)
+        self.migration_download_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        self.progress.setValue(0)
+        self.progress_label.setText("正在校验 Mod 版本…")
+        self.migration_summary.setText(f"正在校验 0/{len(self.imported_requirements)} 个 Mod（SPT {spt}）…")
+        self.check_worker = MigrationCheckWorker(self.imported_requirements, spt, self)
+        self.check_worker.item_done.connect(self._on_migration_item_done)
+        self.check_worker.progress.connect(self._on_migration_progress)
+        self.check_worker.finished_check.connect(self._on_migration_check_finished)
+        self.check_worker.start()
+
+    def _on_migration_item_done(self, row: int, target_version: str, status: str, reason: str) -> None:
+        if row >= self.migration_table.rowCount():
+            return
+        self.migration_table.item(row, 3).setText(target_version)
+        status_item = self.migration_table.item(row, 4)
+        status_item.setText(status)
+        status_item.setForeground(Qt.GlobalColor.green if status.startswith("✓") else Qt.GlobalColor.red)
+        self.migration_table.item(row, 5).setText(reason)
+        self.migration_table.item(row, 0).setCheckState(
+            Qt.CheckState.Checked if status.startswith("✓") else Qt.CheckState.Unchecked
+        )
+
+    def _on_migration_progress(self, done: int, total: int, name: str) -> None:
+        pct = int(done / total * 100) if total else 100
+        self.progress.setValue(pct)
+        self.progress_label.setText(f"校验版本 {done}/{total}：{name}")
+        self.migration_summary.setText(f"正在校验 {done}/{total} 个 Mod（当前：{name}）…")
+
+    def _on_migration_check_finished(self, ok_count: int, bad_count: int) -> None:
+        self.check_worker = None
+        self.progress.setValue(100)
+        self.migration_check_btn.setEnabled(True)
+        self.migration_download_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        spt = self.migration_spt.currentText().strip() or DEFAULT_SPT_VERSION
         self.migration_summary.setText(
             f"校验完成（目标 SPT {spt}）：兼容 {ok_count} 个，不兼容/未找到 {bad_count} 个；仅兼容项已默认勾选"
         )
+        self.progress_label.setText(f"校验完成：兼容 {ok_count} / {ok_count + bad_count}")
         self.log_console.append(
             f"迁移校验完成：SPT {spt}，兼容 {ok_count} 个，不兼容 {bad_count} 个", "ok"
         )
@@ -1281,6 +1352,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # type: ignore[override]
         if (
             (self.lookup_worker and self.lookup_worker.isRunning())
+            or (self.check_worker and self.check_worker.isRunning())
             or (self.download_worker and self.download_worker.isRunning())
         ):
             self._close_requested = True
