@@ -47,6 +47,10 @@ def test_main_window_constructs_and_navigates(qapp, tmp_path: Path, monkeypatch)
         )
         saved = window._save_current_snapshot(label="测试快照")
         assert saved.name
+        window._refresh_snapshots(saved.name)
+        combo_text = window.snapshot_combo.itemText(0)
+        assert "客户端" in combo_text and "服务端" in combo_text
+        assert "2026" not in combo_text
         window._populate_manifest([])
         window._on_load_snapshot(saved.name)
         assert [r.name for r in window._collect_manifest()] == ["SAIN"]

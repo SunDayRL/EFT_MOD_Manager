@@ -609,6 +609,7 @@ class MainWindow(QMainWindow):
         snap = self._save_current_snapshot(
             label=f"扫描 {detected_spt or '未识别版本'}",
             reqs=requirements_from_installed(mods),
+            game_version=path.name,
         )
         self.log_console.append(f"已自动保存到程序缓存：{snap.name}", "info")
 
@@ -702,7 +703,11 @@ class MainWindow(QMainWindow):
         self._populate_manifest(doc.mods)
         self.mod_manifest_dirty = True
         self._on_save_manifest()
-        self._save_current_snapshot(label=f"导入 {Path(path).stem}", reqs=doc.mods)
+        self._save_current_snapshot(
+            label=f"导入 {Path(path).stem}",
+            reqs=doc.mods,
+            game_version=doc.game_version or (self.game_dir.value().name if self.game_dir.value() else ""),
+        )
         self.log_console.append(f"已导入清单：{len(doc.mods)} 条 ← {path}", "ok")
         self.imported_requirements = doc.mods
         self._populate_migration_table(doc.mods)
@@ -711,11 +716,19 @@ class MainWindow(QMainWindow):
 
     def _refresh_snapshots(self, preferred: str = "") -> None:
         snaps = list_snapshots()
+        fallback_version = self.game_dir.value().name if self.game_dir.value() else ""
+        labels = {
+            s.name: (
+                s.display_text
+                if s.game_version
+                else f"{fallback_version or s.spt_version or '未知版本'} · 客户端 {s.client_count} / 服务端 {s.server_count}"
+            )
+            for s in snaps
+        }
         self.snapshot_combo.blockSignals(True)
         self.snapshot_combo.clear()
         for snap in snaps:
-            tag = f"SPT {snap.spt_version}" if snap.spt_version else ""
-            self.snapshot_combo.addItem(f"{snap.name} · {len(snap.mods)} 条 {tag}", snap.name)
+            self.snapshot_combo.addItem(labels[snap.name], snap.name)
         if preferred:
             idx = self.snapshot_combo.findData(preferred)
             if idx >= 0:
@@ -724,20 +737,28 @@ class MainWindow(QMainWindow):
         self.migration_snapshot_combo.blockSignals(True)
         self.migration_snapshot_combo.clear()
         for snap in snaps:
-            tag = f"SPT {snap.spt_version}" if snap.spt_version else ""
-            self.migration_snapshot_combo.addItem(f"{snap.name} · {len(snap.mods)} 条 {tag}", snap.name)
+            self.migration_snapshot_combo.addItem(labels[snap.name], snap.name)
         if preferred:
             idx = self.migration_snapshot_combo.findData(preferred)
             if idx >= 0:
                 self.migration_snapshot_combo.setCurrentIndex(idx)
         self.migration_snapshot_combo.blockSignals(False)
 
-    def _save_current_snapshot(self, *, label: str = "", reqs: list[ModRequirement] | None = None):
+    def _save_current_snapshot(
+        self,
+        *,
+        label: str = "",
+        reqs: list[ModRequirement] | None = None,
+        game_version: str = "",
+    ):
         reqs = reqs if reqs is not None else self._collect_manifest()
+        if not game_version:
+            game_dir = self.game_dir.value()
+            game_version = game_dir.name if game_dir else str(self.settings.value("game_version", ""))
         return save_snapshot(
             reqs,
             label=label or "当前清单",
-            game_version=self.settings.value("game_version", ""),
+            game_version=game_version,
             spt_version=self.spt_version_input.currentText().strip(),
         )
 
@@ -1052,7 +1073,11 @@ class MainWindow(QMainWindow):
             return
         self.imported_requirements = doc.mods
         self._populate_manifest(doc.mods)
-        self._save_current_snapshot(label=f"导入 {Path(path).stem}", reqs=doc.mods)
+        self._save_current_snapshot(
+            label=f"导入 {Path(path).stem}",
+            reqs=doc.mods,
+            game_version=doc.game_version or (self.game_dir.value().name if self.game_dir.value() else ""),
+        )
         self._populate_migration_table(doc.mods)
         self.migration_summary.setText(
             f"已导入旧版清单 {len(doc.mods)} 条（原游戏 {doc.game_version or '未知'} / SPT {doc.spt_version or '未知'}）；"

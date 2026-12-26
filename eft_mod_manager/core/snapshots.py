@@ -26,6 +26,20 @@ class ModSnapshot:
     def path(self) -> Path:
         return Path(self.name)
 
+    @property
+    def client_count(self) -> int:
+        return sum(1 for m in self.mods if normalize_side(m.side) in ("client", "both", "any"))
+
+    @property
+    def server_count(self) -> int:
+        return sum(1 for m in self.mods if normalize_side(m.side) in ("server", "both", "any"))
+
+    @property
+    def display_text(self) -> str:
+        """下拉显示：游戏版本文件名 · 客户端 N / 服务端 N（不显示时间戳）。"""
+        version = self.game_version or self.spt_version or "未知版本"
+        return f"{version} · 客户端 {self.client_count} / 服务端 {self.server_count}"
+
 
 def snapshot_dir() -> Path:
     base = Path.home() / "AppData" / "Local"
@@ -45,12 +59,11 @@ def save_snapshot(
     spt_version: str = "",
     directory: Path | None = None,
 ) -> ModSnapshot:
-    """把一份清单写入程序缓存；同名快照覆盖更新，按时间戳命名。"""
+    """把一份清单写入程序缓存；同一游戏版本 + SPT 版本只保留一份并覆盖更新。"""
     root = Path(directory or snapshot_dir())
     root.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
-    stamp = now.strftime("%Y%m%d_%H%M%S")
-    name = f"{stamp}_{_slug(label or spt_version or 'mods')}"
+    name = f"{_slug(game_version or label or 'mods')}_{_slug(spt_version or 'unknown')}"
     path = root / f"{name}.json"
     payload = {
         "schema": "eft-mod-manager-snapshot/1",
@@ -107,7 +120,16 @@ def list_snapshots(directory: Path | None = None) -> list[ModSnapshot]:
             )
         except (OSError, ValueError):
             continue
-    return out
+    # 同一显示名（游戏版本 + 客户端/服务端数量）只保留最新一份，避免旧时间戳快照堆积
+    seen: set[str] = set()
+    unique: list[ModSnapshot] = []
+    for snap in out:
+        key = snap.display_text
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(snap)
+    return unique
 
 
 def load_snapshot(name: str, directory: Path | None = None) -> ModSnapshot | None:
