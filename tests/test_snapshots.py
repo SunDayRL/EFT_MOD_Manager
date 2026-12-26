@@ -1,0 +1,37 @@
+"""程序缓存快照测试。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from eft_mod_manager.core.modlist import ModRequirement
+from eft_mod_manager.core.snapshots import list_snapshots, load_snapshot, save_snapshot
+
+
+def test_snapshot_save_list_load(tmp_path: Path) -> None:
+    mods = [ModRequirement("SAIN", "client", "1.0.0", "Forge Mod #123")]
+    snap = save_snapshot(
+        mods,
+        label="扫描 5.0.0",
+        game_version="1.3.5.1.48982",
+        spt_version="5.0.0",
+        directory=tmp_path,
+    )
+    assert snap.spt_version == "5.0.0"
+    snaps = list_snapshots(tmp_path)
+    assert len(snaps) == 1
+    loaded = load_snapshot(snap.name, tmp_path)
+    assert loaded is not None
+    assert loaded.mods == mods
+    assert loaded.game_version == "1.3.5.1.48982"
+
+    second = save_snapshot(
+        [ModRequirement("SVM", "server", "2.2.3")],
+        label="扫描 4.1.7",
+        spt_version="4.1.7",
+        directory=tmp_path,
+    )
+    snaps = list_snapshots(tmp_path)
+    assert len(snaps) == 2
+    # 最新快照排在最前
+    assert snaps[0].name == second.name

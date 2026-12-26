@@ -72,6 +72,7 @@ from eft_mod_manager.core.modlist import (
     scan_installed_mods,
     summarize_results,
 )
+from eft_mod_manager.core.snapshots import list_snapshots, load_snapshot, save_snapshot
 from eft_mod_manager.core.version_detect import VersionInfo, detect_from_deployment
 from eft_mod_manager.core.version_match import (
     best_compatible_version,
@@ -171,6 +172,7 @@ class MainWindow(QMainWindow):
         self.installed_mods: list[InstalledMod] = []
         self.check_results: list[CheckResult] = []
         self.imported_requirements: list[ModRequirement] = []
+        self.current_snapshot_name: str = ""
         self.downloaded_library: DownloadedLibrary = DownloadedLibrary()
         self.lookup_rows: list[tuple[ForgeMod, list[ForgeVersionCompat]]] = []
         self.lookup_worker: ModLookupWorker | None = None
@@ -185,6 +187,7 @@ class MainWindow(QMainWindow):
         self._connect_signals()
         self._load_settings()
         self._load_manifest_into_table()
+        self._refresh_snapshots()
         self._refresh_downloaded_library()
         self._on_nav_changed()
 
@@ -213,7 +216,11 @@ class MainWindow(QMainWindow):
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
-        root_layout.addWidget(TitleBar())
+        self.titlebar = TitleBar()
+        self.titlebar.minimize_clicked.connect(self.showMinimized)
+        self.titlebar.maximize_clicked.connect(self._toggle_maximize)
+        self.titlebar.close_clicked.connect(self.close)
+        root_layout.addWidget(self.titlebar)
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -265,6 +272,12 @@ class MainWindow(QMainWindow):
         card.setObjectName("card")
         return card
 
+    def _toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
     def _section(self, layout: QVBoxLayout, title: str) -> None:
         label = QLabel(title)
         label.setObjectName("sectionTitle")
@@ -312,12 +325,30 @@ class MainWindow(QMainWindow):
         row.addWidget(self.export_installed_btn)
         row.addWidget(self.scan_summary, 1)
         lay.addLayout(row)
-        self.installed_table = self._table(("Mod 名称", "端", "版本", "路径"), (230, 80, 110, 480))
-        lay.addWidget(self.installed_table)
+        split_row = QHBoxLayout()
+        split_row.setSpacing(12)
+        lay.addLayout(split_row)
+        self.installed_client_table, self.installed_client_label = self._split_column(
+            split_row, "客户端 Mod", ("Mod 名称", "版本", "路径"), (170, 90, 240)
+        )
+        self.installed_server_table, self.installed_server_label = self._split_column(
+            split_row, "服务端 Mod", ("Mod 名称", "版本", "路径"), (170, 90, 240)
+        )
 
-        self._section(lay, "2. 我的常用 Mod 清单（手动维护 · 导入旧版本清单）")
+        self._section(lay, "2. 我的常用 Mod 清单（程序缓存快照 · 直接选择加载）")
+        snap_row = QHBoxLayout()
+        snap_row.addWidget(QLabel("已保存的清单快照"))
+        self.snapshot_combo = QComboBox()
+        self.snapshot_combo.setMinimumWidth(320)
+        self.load_snapshot_btn = self._button("加载所选缓存", True, "直接加载之前扫描/导入时自动保存的清单，无需导出 JSON")
+        self.save_snapshot_btn = self._button("把当前清单存为缓存", False, "把当前清单立即保存到程序缓存，换版本后可直接加载")
+        snap_row.addWidget(self.snapshot_combo, 1)
+        snap_row.addWidget(self.load_snapshot_btn)
+        snap_row.addWidget(self.save_snapshot_btn)
+        lay.addLayout(snap_row)
+
         mrow = QHBoxLayout()
-        self.import_btn = self._button("导入旧版清单 JSON…", True)
+        self.import_btn = self._button("导入清单 JSON…")
         self.save_btn = self._button("保存清单")
         self.add_row_btn = self._button("添加一行")
         self.del_row_btn = self._button("删除选中")
@@ -352,6 +383,21 @@ class MainWindow(QMainWindow):
         lay.addStretch(1)
         self.pages.addWidget(p)
 
+    def _split_column(
+        self, row_layout: QHBoxLayout, title: str,
+        headers: tuple[str, ...], widths: tuple[int, ...],
+    ) -> tuple[QTableWidget, QLabel]:
+        """左右分栏辅助：在给定的水平行布局中创建一列（标题 + 表格）。"""
+        col = QVBoxLayout()
+        label = QLabel(title)
+        label.setObjectName("sectionTitle")
+        col.addWidget(label)
+        table = self._table(headers, widths)
+        table.setMinimumHeight(150)
+        col.addWidget(table)
+        row_layout.addLayout(col, 1)
+        return table, label
+
     def _build_downloaded_page(self) -> None:
         p = QWidget()
         lay = QVBoxLayout(p)
@@ -369,28 +415,19 @@ class MainWindow(QMainWindow):
         r.addWidget(self.refresh_downloaded_btn)
         lay.addWidget(card)
 
-        self._section(lay, "已下载 Mod（按客户端 / 服务端分类）")
-        self.downloaded_tabs = QButtonGroup(self)
-        self.downloaded_tabs.setExclusive(True)
-        tab_row = QHBoxLayout()
-        self.tab_all = self._button("全部")
-        self.tab_client = self._button("客户端")
-        self.tab_server = self._button("服务端")
-        for b in (self.tab_all, self.tab_client, self.tab_server):
-            b.setCheckable(True)
-            self.downloaded_tabs.addButton(b)
-            tab_row.addWidget(b)
-        tab_row.addStretch(1)
+        self._section(lay, "已下载 Mod（客户端 / 服务端左右分栏显示）")
+        dl_row = QHBoxLayout()
+        dl_row.setSpacing(12)
+        lay.addLayout(dl_row)
+        self.downloaded_client_table, self.downloaded_client_label = self._split_column(
+            dl_row, "客户端 Mod", ("Mod 名称", "版本", "SPT 约束", "文件"), (150, 75, 90, 210)
+        )
+        self.downloaded_server_table, self.downloaded_server_label = self._split_column(
+            dl_row, "服务端 Mod", ("Mod 名称", "版本", "SPT 约束", "文件"), (150, 75, 90, 210)
+        )
         self.downloaded_summary = QLabel("0 个")
         self.downloaded_summary.setObjectName("hint")
-        tab_row.addWidget(self.downloaded_summary)
-        lay.addLayout(tab_row)
-        self.tab_all.setChecked(True)
-
-        self.downloaded_table = self._table(
-            ("Mod 名称", "版本", "端", "SPT 约束", "文件", "SHA256"), (200, 90, 70, 110, 300, 150)
-        )
-        lay.addWidget(self.downloaded_table)
+        lay.addWidget(self.downloaded_summary)
         lay.addStretch(1)
         self.pages.addWidget(p)
 
@@ -461,6 +498,15 @@ class MainWindow(QMainWindow):
         r.addWidget(self.migration_download_btn)
         r.addStretch(1)
         lay.addWidget(card)
+        snap_row = QHBoxLayout()
+        snap_row.addWidget(QLabel("或从程序缓存直接加载"))
+        self.migration_snapshot_combo = QComboBox()
+        self.migration_snapshot_combo.setMinimumWidth(300)
+        self.migration_load_snapshot_btn = self._button("加载缓存清单", True)
+        snap_row.addWidget(self.migration_snapshot_combo, 1)
+        snap_row.addWidget(self.migration_load_snapshot_btn)
+        snap_row.addStretch(1)
+        lay.addLayout(snap_row)
         self.migration_summary = QLabel("尚未导入清单")
         self.migration_summary.setObjectName("hint")
         self.migration_summary.setWordWrap(True)
@@ -483,6 +529,8 @@ class MainWindow(QMainWindow):
         self.adopt_btn.clicked.connect(self._on_adopt_installed)
         self.export_installed_btn.clicked.connect(self._on_export_installed)
         self.import_btn.clicked.connect(self._on_import_manifest)
+        self.load_snapshot_btn.clicked.connect(self._on_load_snapshot)
+        self.save_snapshot_btn.clicked.connect(self._on_save_snapshot)
         self.save_btn.clicked.connect(self._on_save_manifest)
         self.add_row_btn.clicked.connect(self._add_manifest_row)
         self.del_row_btn.clicked.connect(self._delete_manifest_rows)
@@ -490,12 +538,12 @@ class MainWindow(QMainWindow):
         self.check_btn.clicked.connect(self._on_check_manifest)
         self.pick_download_dir_btn.clicked.connect(self._on_pick_download_dir)
         self.refresh_downloaded_btn.clicked.connect(self._refresh_downloaded_library)
-        self.downloaded_tabs.idClicked.connect(lambda _id: self._refresh_downloaded_library())
         self.forge_search_btn.clicked.connect(self._on_forge_search)
         self.forge_query.returnPressed.connect(self._on_forge_search)
         self.forge_link.linkActivated.connect(lambda _url: QDesktopServices.openUrl(QUrl(FORGE_MODS_URL)))
         self.download_selected_btn.clicked.connect(self._on_download_selected_online)
         self.migration_import_btn.clicked.connect(self._on_migration_import)
+        self.migration_load_snapshot_btn.clicked.connect(self._on_migration_load_snapshot)
         self.migration_check_btn.clicked.connect(self._on_migration_check)
         self.migration_download_btn.clicked.connect(self._on_migration_download)
         self.cancel_btn.clicked.connect(self._on_cancel)
@@ -519,27 +567,45 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "扫描失败", str(exc))
             return
         self.installed_mods = mods
-        self.installed_table.setRowCount(0)
-        for mod in mods:
-            row = self.installed_table.rowCount()
-            self.installed_table.insertRow(row)
-            for col, value in enumerate((mod.name, SIDE_LABELS.get(mod.side, mod.side), mod.version, mod.path)):
-                self.installed_table.setItem(row, col, QTableWidgetItem(value))
+        client_mods = [m for m in mods if m.side in ("client", "both", "any")]
+        server_mods = [m for m in mods if m.side in ("server", "both", "any")]
+        self._fill_installed_column(self.installed_client_table, client_mods)
+        self._fill_installed_column(self.installed_server_table, server_mods)
+        self.installed_client_label.setText(f"客户端 Mod（{len(client_mods)}）")
+        self.installed_server_label.setText(f"服务端 Mod（{len(server_mods)}）")
         suffix = f"（已忽略 {builtin} 个内置组件）" if builtin else ""
         self.scan_summary.setText(f"发现 {len(mods)} 个第三方 Mod{suffix}")
         self.log_console.append(f"扫描完成：{path} → {len(mods)} 个第三方 Mod{suffix}", "ok")
+        detected_spt = ""
         if self.game_dir.value():
             self.settings.setValue("game_dir", str(self.game_dir.value()))
             info = detect_from_deployment(self.game_dir.value())
             if info.spt:
                 self.spt_version_input.setCurrentText(info.spt[:5] if len(info.spt) >= 5 else info.spt)
+                detected_spt = info.spt
                 self.log_console.append(f"从部署目录识别到 SPT 版本：{info.spt}", "info")
+        # 扫描结果自动存入程序缓存，换版本后可直接加载，无需导出 JSON
+        snap = self._save_current_snapshot(
+            label=f"扫描 {detected_spt or '未识别版本'}",
+            reqs=requirements_from_installed(mods),
+        )
+        self.log_console.append(f"已自动保存到程序缓存：{snap.name}", "info")
+
+    @staticmethod
+    def _fill_installed_column(table: QTableWidget, mods: list[InstalledMod]) -> None:
+        table.setRowCount(0)
+        for mod in mods:
+            row = table.rowCount()
+            table.insertRow(row)
+            for col, value in enumerate((mod.name, mod.version, mod.path)):
+                table.setItem(row, col, QTableWidgetItem(value))
 
     def _on_adopt_installed(self) -> None:
         reqs = requirements_from_installed(self.installed_mods)
         self._populate_manifest(reqs)
         self.mod_manifest_dirty = True
         self._on_save_manifest()
+        self._save_current_snapshot(label="设为常用清单")
         self.log_console.append(f"已将 {len(reqs)} 个 Mod 设为常用清单", "ok")
 
     def _on_export_installed(self) -> None:
@@ -615,9 +681,83 @@ class MainWindow(QMainWindow):
         self._populate_manifest(doc.mods)
         self.mod_manifest_dirty = True
         self._on_save_manifest()
+        self._save_current_snapshot(label=f"导入 {Path(path).stem}", reqs=doc.mods)
         self.log_console.append(f"已导入清单：{len(doc.mods)} 条 ← {path}", "ok")
         self.imported_requirements = doc.mods
         self._populate_migration_table(doc.mods)
+
+    # ---------------- 程序缓存快照 ----------------
+
+    def _refresh_snapshots(self, preferred: str = "") -> None:
+        snaps = list_snapshots()
+        self.snapshot_combo.blockSignals(True)
+        self.snapshot_combo.clear()
+        for snap in snaps:
+            tag = f"SPT {snap.spt_version}" if snap.spt_version else ""
+            self.snapshot_combo.addItem(f"{snap.name} · {len(snap.mods)} 条 {tag}", snap.name)
+        if preferred:
+            idx = self.snapshot_combo.findData(preferred)
+            if idx >= 0:
+                self.snapshot_combo.setCurrentIndex(idx)
+        self.snapshot_combo.blockSignals(False)
+        self.migration_snapshot_combo.blockSignals(True)
+        self.migration_snapshot_combo.clear()
+        for snap in snaps:
+            tag = f"SPT {snap.spt_version}" if snap.spt_version else ""
+            self.migration_snapshot_combo.addItem(f"{snap.name} · {len(snap.mods)} 条 {tag}", snap.name)
+        if preferred:
+            idx = self.migration_snapshot_combo.findData(preferred)
+            if idx >= 0:
+                self.migration_snapshot_combo.setCurrentIndex(idx)
+        self.migration_snapshot_combo.blockSignals(False)
+
+    def _save_current_snapshot(self, *, label: str = "", reqs: list[ModRequirement] | None = None):
+        reqs = reqs if reqs is not None else self._collect_manifest()
+        return save_snapshot(
+            reqs,
+            label=label or "当前清单",
+            game_version=self.settings.value("game_version", ""),
+            spt_version=self.spt_version_input.currentText().strip(),
+        )
+
+    def _on_save_snapshot(self) -> None:
+        snap = self._save_current_snapshot(label="手动保存")
+        self._refresh_snapshots(snap.name)
+        self.log_console.append(f"已保存清单到程序缓存：{snap.name}（{len(snap.mods)} 条）", "ok")
+
+    def _on_load_snapshot(self, name: str | None = None) -> None:
+        key = name or self.snapshot_combo.currentData()
+        if not key:
+            QMessageBox.information(self, "暂无缓存", "程序缓存中还没有清单快照，请先扫描或保存一份。")
+            return
+        snap = load_snapshot(key)
+        if snap is None:
+            QMessageBox.warning(self, "加载失败", f"未找到缓存快照：{key}")
+            return
+        self.current_snapshot_name = snap.name
+        self._populate_manifest(snap.mods)
+        self.imported_requirements = snap.mods
+        self._populate_migration_table(snap.mods)
+        self.mod_manifest_dirty = True
+        idx = self.snapshot_combo.findData(snap.name)
+        if idx >= 0:
+            self.snapshot_combo.setCurrentIndex(idx)
+        self.log_console.append(f"已从程序缓存加载清单：{snap.name}（{len(snap.mods)} 条）", "ok")
+
+    def _on_migration_load_snapshot(self) -> None:
+        key = self.migration_snapshot_combo.currentData()
+        if not key:
+            QMessageBox.information(self, "暂无缓存", "程序缓存中还没有清单快照。")
+            return
+        snap = load_snapshot(key)
+        if snap is None:
+            return
+        self.imported_requirements = snap.mods
+        self._populate_migration_table(snap.mods)
+        self.migration_summary.setText(
+            f"已从程序缓存加载 {len(snap.mods)} 条（{snap.name}）；设置目标 SPT 版本后点「校验全部」"
+        )
+        self.log_console.append(f"迁移页已加载缓存清单：{snap.name}（{len(snap.mods)} 条）", "ok")
 
     def _on_save_manifest(self) -> None:
         doc = build_document(self._collect_manifest())
@@ -664,21 +804,26 @@ class MainWindow(QMainWindow):
     def _refresh_downloaded_library(self) -> None:
         self.download_dir = Path(self.download_dir_input.text().strip() or self._default_download_dir())
         self.downloaded_library = load_library(self.download_dir)
-        side = "all"
-        if self.tab_client.isChecked():
-            side = "client"
-        elif self.tab_server.isChecked():
-            side = "server"
-        items = self.downloaded_library.by_side(side)
-        self.downloaded_table.setRowCount(0)
+        client = self.downloaded_library.by_side("client")
+        server = self.downloaded_library.by_side("server")
+        self._fill_downloaded_column(self.downloaded_client_table, client)
+        self._fill_downloaded_column(self.downloaded_server_table, server)
+        self.downloaded_client_label.setText(f"客户端 Mod（{len(client)}）")
+        self.downloaded_server_label.setText(f"服务端 Mod（{len(server)}）")
+        self.downloaded_summary.setText(
+            f"客户端 {len(client)} 个 · 服务端 {len(server)} 个（算法去重后共 {len(self.downloaded_library.mods)} 个）"
+        )
+
+    @staticmethod
+    def _fill_downloaded_column(table: QTableWidget, items: list[DownloadedMod]) -> None:
+        table.setRowCount(0)
         for mod in items:
-            row = self.downloaded_table.rowCount()
-            self.downloaded_table.insertRow(row)
+            row = table.rowCount()
+            table.insertRow(row)
             for col, value in enumerate(
-                (mod.name, mod.version, mod.side, mod.spt_version_constraint, mod.file_path, mod.sha256[:12])
+                (mod.name, mod.version, mod.spt_version_constraint, mod.file_path)
             ):
-                self.downloaded_table.setItem(row, col, QTableWidgetItem(value))
-        self.downloaded_summary.setText(f"共 {len(items)} 个（总库 {len(self.downloaded_library.mods)} 个）")
+                table.setItem(row, col, QTableWidgetItem(value))
 
     # ---------------- Forge 在线查询与下载 ----------------
 
@@ -828,6 +973,7 @@ class MainWindow(QMainWindow):
             return
         self.imported_requirements = doc.mods
         self._populate_manifest(doc.mods)
+        self._save_current_snapshot(label=f"导入 {Path(path).stem}", reqs=doc.mods)
         self._populate_migration_table(doc.mods)
         self.migration_summary.setText(
             f"已导入旧版清单 {len(doc.mods)} 条（原游戏 {doc.game_version or '未知'} / SPT {doc.spt_version or '未知'}）；"
@@ -865,8 +1011,7 @@ class MainWindow(QMainWindow):
                 mod_id = int(m.group(1))
             try:
                 if mod_id is None:
-                    found, _ = search_mods(req.name, per_page=5)
-                    match = next((x for x in found if x.name.lower() == req.name.lower()), found[0] if found else None)
+                    match = self._find_forge_mod(req)
                     mod_id = match.id if match else None
                 version = None
                 reason = "Forge 未找到对应 Mod"
@@ -899,6 +1044,34 @@ class MainWindow(QMainWindow):
             f"迁移校验完成：SPT {spt}，兼容 {ok_count} 个，不兼容 {bad_count} 个", "ok"
         )
 
+    @staticmethod
+    def _find_forge_mod(req: ModRequirement) -> ForgeMod | None:
+        """从本地 Mod 名（可能是 GUID 如 7Bpencil.BrighterInteriors）定位 Forge Mod。"""
+        norm = re.sub(r"[^a-z0-9]", "", req.name.lower())
+        queries = [req.name]
+        if "." in req.name:
+            queries.append(req.name.rsplit(".", 1)[-1])
+            queries.append(req.name.replace(".", " "))
+        queries.append(re.sub(r"[^A-Za-z0-9]+", " ", req.name).strip())
+        seen: set[str] = set()
+        for q in queries:
+            q = q.strip()
+            if not q or q.lower() in seen:
+                continue
+            seen.add(q.lower())
+            try:
+                found, _ = search_mods(q, per_page=8)
+            except ForgeApiError:
+                continue
+            for item in found:
+                item_norm = re.sub(r"[^a-z0-9]", "", (item.name or "").lower())
+                guid_norm = re.sub(r"[^a-z0-9]", "", (item.guid or "").lower())
+                if norm and (norm == item_norm or norm == guid_norm or norm.endswith(item_norm)):
+                    return item
+            if found:
+                return found[0]
+        return None
+
     def _on_migration_download(self) -> None:
         spt = self.migration_spt.currentText().strip() or DEFAULT_SPT_VERSION
         queue: list[tuple[ForgeMod, ForgeVersion, str]] = []
@@ -913,8 +1086,7 @@ class MainWindow(QMainWindow):
             try:
                 mod = get_mod_from_id(int(m.group(1))) if m else None
                 if mod is None:
-                    found, _ = search_mods(req.name, per_page=5)
-                    mod = next((x for x in found if x.name.lower() == req.name.lower()), None)
+                    mod = self._find_forge_mod(req)
                 if mod is None:
                     continue
                 version = next((v for v in get_mod_versions(mod.id) if v.version == target_ver), None)

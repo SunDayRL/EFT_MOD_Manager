@@ -20,6 +20,7 @@ def qapp():
 
 def test_main_window_constructs_and_navigates(qapp, tmp_path: Path, monkeypatch) -> None:
     import eft_mod_manager.ui.main_window as mw
+    import eft_mod_manager.core.snapshots as snaps
 
     settings_file = tmp_path / "settings.ini"
     monkeypatch.setattr(
@@ -28,13 +29,32 @@ def test_main_window_constructs_and_navigates(qapp, tmp_path: Path, monkeypatch)
     )
     monkeypatch.setattr(mw.MainWindow, "_default_download_dir", staticmethod(lambda: tmp_path / "downloads"))
     monkeypatch.setattr(mw.MainWindow, "_default_manifest_path", staticmethod(lambda: tmp_path / "mod_list.json"))
+    monkeypatch.setattr(snaps, "snapshot_dir", lambda: tmp_path / "snapshots")
     window = mw.MainWindow()
     try:
         assert window.pages.count() == 4
         assert list(window.sidebar.buttons) == ["local", "downloaded", "online", "migration"]
+        # 客户端 / 服务端左右并排表格，无 tab 切换
+        assert not hasattr(window, "downloaded_tabs")
+        assert window.downloaded_client_table is not window.downloaded_server_table
+        assert window.installed_client_table is not window.installed_server_table
+        # 程序缓存快照可直接保存与加载
+        window._populate_manifest(
+            [mw.ModRequirement("SAIN", "client", "1.0.0", "Forge Mod #123")]
+        )
+        saved = window._save_current_snapshot(label="测试快照")
+        assert saved.name
+        window._populate_manifest([])
+        window._on_load_snapshot(saved.name)
+        assert [r.name for r in window._collect_manifest()] == ["SAIN"]
         for key, idx in (("downloaded", 1), ("online", 2), ("migration", 3), ("local", 0)):
             window.sidebar.buttons[key].setChecked(True)
             window._on_nav_changed(key)
             assert window.pages.currentIndex() == idx
+        # 右上角 X 信号确实能关闭窗口
+        window.show()
+        assert window.isVisible()
+        window.titlebar.close_clicked.emit()
+        assert not window.isVisible()
     finally:
         window.close()

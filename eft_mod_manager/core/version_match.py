@@ -1,11 +1,14 @@
 """Forge Mod 版本兼容校验与客户端/服务端归属识别。
 
-Forge API 的 spt_version_constraint 使用 Composer/SemVer 风格约束：
-  ~5.0.0   → >=5.0.0 且 <5.1.0（同 minor 兼容）
-  ~4.0.12  → >=4.0.12 且 <4.1.0
-  ^5.0.0   → >=5.0.0 且 <6.0.0
-  >=4.0.0  → 大于等于
-  * / 空   → 不限制
+Forge API 的 spt_version_constraint 使用 Composer/SemVer 风格约束，实测包含：
+  ~5.0.0          → >=5.0.0 且 <5.1.0
+  ~4.0.12         → >=4.0.12 且 <4.1.0
+  ^5.0.0          → >=5.0.0 且 <6.0.0
+  4.1.* || 5.0.*  → 4.1.x 或 5.0.x（Forge 常见写法）
+  5.0.x / 4.0.*   → 主版本.次版本通配
+  4.1.7           → 精确版本
+  >=5.0.0 <5.1.0  → 空格分隔 AND
+  * / 空          → 不限制
 """
 
 from __future__ import annotations
@@ -33,17 +36,34 @@ def matches_constraint(constraint: str, spt_version: str) -> tuple[bool, str]:
     expr = (constraint or "").strip()
     if not expr or expr == "*":
         return True, "无版本限制"
-    for part in (p.strip() for p in expr.split("||")):
+    # || 或 | 或逗号分隔 OR；每个分支内部用空格分隔 AND
+    or_parts = re.split(r"\s*\|\|?\s*|,\s*", expr)
+    for part in or_parts:
         if not part:
             continue
-        ok, reason = _match_single(part, target)
-        if ok:
-            return True, reason
+        and_parts = [p for p in part.split() if p]
+        if not and_parts:
+            continue
+        results = [_match_single(p, target) for p in and_parts]
+        if all(ok for ok, _ in results):
+            return True, f"满足 SPT {expr}（当前 {'.'.join(map(str, target))}）"
     return False, f"要求 SPT {expr}，当前 {spt_version}"
 
 
 def _match_single(expr: str, target: tuple[int, int, int]) -> tuple[bool, str]:
-    m = re.fullmatch(r"(~|\^|>=|<=|>|<|=)?\s*(\d+)\.(\d+)(?:\.(\d+))?", expr)
+    # 通配符：* / x / X（如 5.0.*、5.*、4.1.x）
+    m = re.fullmatch(r"(?:v)?(\d+)(?:\.(\d+))?(?:\.(\*|x|X))?", expr)
+    if m and m.group(3) is not None:
+        major = int(m.group(1))
+        minor = int(m.group(2)) if m.group(2) is not None else None
+        if minor is None:
+            return target[0] == major, f"要求 SPT {expr}"
+        return target[:2] == (major, minor), f"要求 SPT {expr}"
+    m = re.fullmatch(r"(?:\*|x|X)", expr)
+    if m:
+        return True, "无版本限制"
+
+    m = re.fullmatch(r"(~|\^|>=|<=|>|<|=)?\s*(?:v)?(\d+)\.(\d+)(?:\.(\d+))?", expr)
     if not m:
         return False, f"无法解析版本约束 {expr}"
     op = m.group(1) or "="

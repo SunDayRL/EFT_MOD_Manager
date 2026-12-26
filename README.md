@@ -4,8 +4,9 @@
 
 ## 功能
 
-- **本地 Mod 清单**：扫描已部署版本目录的客户端 Mod（`BepInEx\plugins`）与服务端 Mod（`SPT\user\mods`），默认自动过滤离线版自带组件（SPTushonka / BepInEx / Fika 等），只列出用户自己安装的第三方 Mod；支持扫描、设为常用清单、手动维护、导入导出 JSON、按清单核对安装状态。
-- **已下载 Mod 分类**：下载归档按 `client` / `server` / `other` 自动分目录保存，并记录版本、SPT 约束、SHA256；可切换查看全部/客户端/服务端。
+- **本地 Mod 清单**：扫描已部署版本目录的客户端 Mod（`BepInEx\plugins`）与服务端 Mod（`SPT\user\mods`），客户端与服务端**同页左右分栏显示**，默认自动过滤离线版自带组件（SPTushonka / BepInEx / Fika 等），只列出用户自己安装的第三方 Mod；支持设为常用清单、手动维护、按清单核对安装状态。
+- **程序缓存快照**：每次扫描/导入清单会自动存入 `%LOCALAPPDATA%\EFT MOD Manager\mod_snapshots\`，在「本地 Mod 清单」或「换版本迁移」页直接从下拉框选择即可加载，无需导出 JSON 再导入；也可以手动「把当前清单存为缓存」。
+- **已下载 Mod 分类**：下载归档按 `client` / `server` / `other` 自动分目录保存，并记录版本、SPT 约束、SHA256；客户端与服务端同页左右分栏显示。
 - **Forge 在线库**：对接 [Forge 官方公开 API](https://sp-mod.com/developers)（`https://sp-mod.com/api/v0`，无需认证），按关键词搜索 Mod，读取版本历史、SemVer 兼容约束（`~5.0.0`、`^4.0.0` 等）与文件树判断客户端/服务端归属；自动选择最新兼容当前 SPT 版本的版本，已下载且文件存在的同版本会跳过重复下载。
 - **换版本迁移**：导入旧版本 Mod 清单 JSON，设置目标 SPT 版本后一键校验全部；符合新版本要求的默认勾选并可直接下载，不符合的标红并说明约束原因，不会误下载。
 
@@ -50,6 +51,8 @@ EFT_MOD_Manager/
 │   │   ├── version_match.py   # SemVer 约束匹配与客户端/服务端识别
 │   │   ├── mod_downloader.py  # 下载、SHA256、分类归档
 │   │   ├── modlist.py         # 本地扫描、清单、比对、导入导出、内置过滤
+│   │   ├── snapshots.py       # 程序缓存清单快照
+│   │   ├── jsonc.py           # JSONC 注释剥离
 │   │   ├── version_detect.py  # EFT/SPT/Fika 版本识别
 │   │   ├── archive.py
 │   │   └── environment.py

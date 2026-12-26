@@ -25,6 +25,20 @@ def test_matches_constraint_semver() -> None:
     assert matches_constraint("~5.0.0", "unknown")[0] is False
 
 
+def test_matches_constraint_forge_real_world() -> None:
+    """Forge 实际使用的约束写法（Brighter Interiors 1.1.2 等）。"""
+    assert matches_constraint("4.1.* || 5.0.*", "5.0.0")[0] is True
+    assert matches_constraint("4.1.* || 5.0.*", "4.1.7")[0] is True
+    assert matches_constraint("4.1.* || 5.0.*", "4.0.12")[0] is False
+    assert matches_constraint("4.0.*", "4.0.15")[0] is True
+    assert matches_constraint("4.0.*", "4.1.0")[0] is False
+    assert matches_constraint("5.0.x", "5.0.3")[0] is True
+    assert matches_constraint("4.1.7", "4.1.7")[0] is True
+    assert matches_constraint("4.1.7", "4.1.6")[0] is False
+    assert matches_constraint(">=5.0.0 <5.1.0", "5.0.4")[0] is True
+    assert matches_constraint(">=5.0.0 <5.1.0", "5.1.0")[0] is False
+
+
 def test_sides_from_file_tree() -> None:
     assert sides_from_file_tree(["BepInEx/plugins/SAIN/SAIN.dll"]) == ("client",)
     assert sides_from_file_tree(["SPT/user/mods/SVM/package.json"]) == ("server",)
