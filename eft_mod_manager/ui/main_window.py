@@ -469,7 +469,6 @@ class MainWindow(QMainWindow):
     def _fit_migration_table(self) -> None:
         height = self._table_height(self.migration_table, self.migration_table.rowCount(), min_rows=2, max_height=220)
         self.migration_table.setFixedHeight(height)
-        self.migration_download_btn.setFixedHeight(height)
 
     def _build_downloaded_page(self) -> None:
         p = QWidget()
@@ -522,6 +521,8 @@ class MainWindow(QMainWindow):
         self.migration_load_snapshot_btn = self._button("加载缓存清单")
         snap_row.addWidget(self.migration_snapshot_combo, 1)
         snap_row.addWidget(self.migration_load_snapshot_btn)
+        self.migration_download_btn = self._button("下载选中（仅兼容项）", True)
+        snap_row.addWidget(self.migration_download_btn)
         snap_row.addStretch(1)
         lay.addLayout(snap_row)
 
@@ -529,23 +530,13 @@ class MainWindow(QMainWindow):
         self.migration_summary.setObjectName("hint")
         self.migration_summary.setWordWrap(True)
         lay.addWidget(self.migration_summary)
-        # 校验列表 + 右侧下载按钮
-        list_row = QHBoxLayout()
-        list_row.setSpacing(8)
         self.migration_table = QTableWidget(0, 6)
         self.migration_table.setHorizontalHeaderLabels(("选择", "Mod 名称", "端", "目标版本", "兼容状态", "说明"))
         self.migration_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.migration_table.verticalHeader().setVisible(False)
         for idx, width in enumerate((50, 210, 70, 110, 100, 280)):
             self.migration_table.setColumnWidth(idx, width)
-        list_row.addWidget(self.migration_table, 1)
-        self.migration_download_btn = self._button(
-            "下\n载\n选\n中", True, "下载选中（仅兼容项）"
-        )
-        self.migration_download_btn.setObjectName("verticalPrimary")
-        self.migration_download_btn.setFixedWidth(46)
-        list_row.addWidget(self.migration_download_btn)
-        lay.addLayout(list_row)
+        lay.addWidget(self.migration_table)
 
         # ---- 已下载 Mod + 一键部署 ----
         self._section(lay, "2. 已下载 Mod")

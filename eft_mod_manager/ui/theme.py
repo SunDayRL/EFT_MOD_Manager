@@ -123,23 +123,6 @@ QPushButton#primary:disabled {
     color: #6f819e;
 }
 
-QPushButton#verticalPrimary {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3b82f6, stop:1 #2563eb);
-    border: 1px solid #4b8dff;
-    color: #ffffff;
-    font-weight: 700;
-    font-size: 11pt;
-    border-radius: 10px;
-    padding: 4px 2px;
-}
-QPushButton#verticalPrimary:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #5091ff, stop:1 #3472f5);
-}
-QPushButton#verticalPrimary:disabled {
-    background: #283854;
-    border-color: #314361;
-    color: #6f819e;
-}
 
 QPushButton#danger {
     background: #3a202b;
