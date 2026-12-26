@@ -348,7 +348,7 @@ class LogConsole(QFrame):
         layout.setSpacing(6)
 
         head = QHBoxLayout()
-        title = QLabel("部署日志")
+        title = QLabel("运行日志")
         title.setObjectName("fieldLabel")
         self.clear_btn = QPushButton("清空")
         self.clear_btn.setObjectName("ghost")

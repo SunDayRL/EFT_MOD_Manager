@@ -315,7 +315,8 @@ class MainWindow(QMainWindow):
         c_layout.addLayout(bar)
 
         self.log_console = LogConsole()
-        c_layout.addWidget(self.log_console, 1)
+        self.log_console.setMaximumHeight(118)
+        c_layout.addWidget(self.log_console, 0)
 
         self._build_local_page()
         self._build_downloaded_page()
@@ -493,11 +494,9 @@ class MainWindow(QMainWindow):
         self.migration_spt.setFixedWidth(140)
         self.migration_import_btn = self._button("导入旧版清单 JSON…")
         self.migration_check_btn = self._button("校验全部", True)
-        self.migration_download_btn = self._button("下载选中（仅兼容项）", True)
         r.addWidget(self.migration_spt)
         r.addWidget(self.migration_import_btn)
         r.addWidget(self.migration_check_btn)
-        r.addWidget(self.migration_download_btn)
         r.addStretch(1)
         lay.addWidget(card)
 
@@ -514,7 +513,6 @@ class MainWindow(QMainWindow):
         self.migration_summary = QLabel("尚未加载清单")
         self.migration_summary.setObjectName("hint")
         self.migration_summary.setWordWrap(True)
-        lay.addWidget(self.migration_summary)
         self.migration_table = QTableWidget(0, 6)
         self.migration_table.setHorizontalHeaderLabels(("选择", "Mod 名称", "端", "目标版本", "兼容状态", "说明"))
         self.migration_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -524,6 +522,12 @@ class MainWindow(QMainWindow):
         self.migration_table.setMinimumHeight(110)
         self.migration_table.setMaximumHeight(180)
         lay.addWidget(self.migration_table)
+        # 下载按钮紧邻校验结果表格，形成「校验 → 下载」直接动线
+        migrate_action_row = QHBoxLayout()
+        migrate_action_row.addWidget(self.migration_summary, 1)
+        self.migration_download_btn = self._button("下载选中（仅兼容项）", True)
+        migrate_action_row.addWidget(self.migration_download_btn)
+        lay.addLayout(migrate_action_row)
 
         # ---- 已下载 Mod + 一键部署 ----
         self._section(lay, "2. 已下载 Mod（客户端 / 服务端左右分栏）")
@@ -534,14 +538,9 @@ class MainWindow(QMainWindow):
         self.deploy_game_dir = QLineEdit()
         self.deploy_game_dir.setPlaceholderText("如 E:\\EFT\\1.3.5.1.48982（含 BepInEx 与 SPT 目录）")
         self.pick_deploy_dir_btn = self._button("浏览…")
-        self.deploy_selected_btn = self._button("部署选中到游戏目录", True)
         dr.addWidget(self.deploy_game_dir, 1)
         dr.addWidget(self.pick_deploy_dir_btn)
-        dr.addWidget(self.deploy_selected_btn)
         lay.addWidget(deploy_card)
-        self.deploy_summary = QLabel("")
-        self.deploy_summary.setObjectName("hint")
-        lay.addWidget(self.deploy_summary)
 
         dl_row = QHBoxLayout()
         dl_row.setSpacing(12)
@@ -552,6 +551,14 @@ class MainWindow(QMainWindow):
         self.downloaded_server_table, self.downloaded_server_label = self._split_column(
             dl_row, "服务端 Mod", ("选", "Mod 名称", "版本", "SPT 约束", "文件"), (35, 140, 70, 85, 190)
         )
+        # 部署按钮紧邻已下载表格，勾选后直接部署
+        deploy_action_row = QHBoxLayout()
+        self.deploy_summary = QLabel("")
+        self.deploy_summary.setObjectName("hint")
+        self.deploy_selected_btn = self._button("部署选中到游戏目录", True)
+        deploy_action_row.addWidget(self.deploy_summary, 1)
+        deploy_action_row.addWidget(self.deploy_selected_btn)
+        lay.addLayout(deploy_action_row)
         self.downloaded_summary = QLabel("0 个")
         self.downloaded_summary.setObjectName("hint")
         lay.addWidget(self.downloaded_summary)
