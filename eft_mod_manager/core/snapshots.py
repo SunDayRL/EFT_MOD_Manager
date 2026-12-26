@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +41,16 @@ class ModSnapshot:
         version = self.game_version or self.spt_version or "未知版本"
         return f"{version} · 客户端 {self.client_count} / 服务端 {self.server_count}"
 
+    @property
+    def signature(self) -> str:
+        return _content_signature(
+            self.mods, game_version=self.game_version, spt_version=self.spt_version
+        )
+
+    @property
+    def mods_signature(self) -> str:
+        return _content_signature(self.mods)
+
 
 def snapshot_dir() -> Path:
     base = Path.home() / "AppData" / "Local"
@@ -51,6 +62,16 @@ def _slug(text: str) -> str:
     return cleaned or "snapshot"
 
 
+def _content_signature(
+    mods: list[ModRequirement], *, game_version: str = "", spt_version: str = ""
+) -> str:
+    raw = "\n".join(
+        f"{m.name}|{m.side}|{m.version}|{m.note}"
+        for m in sorted(mods, key=lambda x: (x.name.lower(), x.side, x.version, x.note))
+    )
+    return hashlib.sha256(f"{game_version}\n{spt_version}\n{raw}".encode("utf-8")).hexdigest()
+
+
 def save_snapshot(
     mods: list[ModRequirement],
     *,
@@ -59,9 +80,39 @@ def save_snapshot(
     spt_version: str = "",
     directory: Path | None = None,
 ) -> ModSnapshot:
-    """把一份清单写入程序缓存；同一游戏版本 + SPT 版本只保留一份并覆盖更新。"""
+    """把一份清单写入程序缓存；内容完全一致的快照不重复保存。"""
     root = Path(directory or snapshot_dir())
     root.mkdir(parents=True, exist_ok=True)
+    sig = _content_signature(mods, game_version=game_version, spt_version=spt_version)
+    mods_sig = _content_signature(mods)
+    # 先清理旧时间戳格式且 Mod 列表完全一致的重复文件
+    for path in sorted(root.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            old_mods = [
+                ModRequirement(
+                    name=str(x.get("name") or ""),
+                    side=normalize_side(x.get("side", "any")),
+                    version=str(x.get("version") or ""),
+                    note=str(x.get("note") or ""),
+                )
+                for x in data.get("mods", [])
+                if isinstance(x, dict) and x.get("name")
+            ]
+            old_sig = _content_signature(
+                old_mods,
+                game_version=str(data.get("game_version") or ""),
+                spt_version=str(data.get("spt_version") or ""),
+            )
+            is_legacy = bool(re.match(r"^\d{8}_\d{6}_", path.stem))
+            if old_sig == sig or (is_legacy and _content_signature(old_mods) == mods_sig):
+                path.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            continue
+    # 内容完全一致的规范快照直接复用，不重复保存
+    for existing in list_snapshots(root):
+        if existing.signature == sig:
+            return existing
     now = datetime.now()
     name = f"{_slug(game_version or label or 'mods')}_{_slug(spt_version or 'unknown')}"
     path = root / f"{name}.json"
@@ -120,11 +171,11 @@ def list_snapshots(directory: Path | None = None) -> list[ModSnapshot]:
             )
         except (OSError, ValueError):
             continue
-    # 同一显示名（游戏版本 + 客户端/服务端数量）只保留最新一份，避免旧时间戳快照堆积
+    # 内容完全一致的快照只保留最新一份
     seen: set[str] = set()
     unique: list[ModSnapshot] = []
     for snap in out:
-        key = snap.display_text
+        key = snap.signature
         if key in seen:
             continue
         seen.add(key)

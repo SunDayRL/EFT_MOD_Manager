@@ -833,6 +833,15 @@ class MainWindow(QMainWindow):
             )
             for s in snaps
         }
+        # 最终显示名相同的只保留一份，避免下拉出现重复条目
+        seen_labels: set[str] = set()
+        unique_snaps: list = []
+        for s in snaps:
+            if labels[s.name] in seen_labels:
+                continue
+            seen_labels.add(labels[s.name])
+            unique_snaps.append(s)
+        snaps = unique_snaps
         self.snapshot_combo.blockSignals(True)
         self.snapshot_combo.clear()
         for snap in snaps:
@@ -871,9 +880,13 @@ class MainWindow(QMainWindow):
         )
 
     def _on_save_snapshot(self) -> None:
+        before = len(list_snapshots())
         snap = self._save_current_snapshot(label="手动保存")
         self._refresh_snapshots(snap.name)
-        self.log_console.append(f"已保存清单到程序缓存：{snap.name}（{len(snap.mods)} 条）", "ok")
+        if len(list_snapshots()) == before:
+            self.log_console.append(f"清单与已有缓存一致，无需重复保存：{snap.display_text}", "info")
+        else:
+            self.log_console.append(f"已保存清单到程序缓存：{snap.display_text}（{len(snap.mods)} 条）", "ok")
 
     def _on_load_snapshot(self, name: str | None = None) -> None:
         key = name or self.snapshot_combo.currentData()
