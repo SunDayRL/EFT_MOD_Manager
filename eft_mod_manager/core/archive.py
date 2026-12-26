@@ -195,21 +195,7 @@ def _extract_with_py7zr(
     on_progress: ProgressFn,
     cancel_check: CancelFn,
 ) -> None:
-    import py7zr
-
-    with py7zr.SevenZipFile(archive, "r") as zf:
-        entries = [f for f in zf.get_files() if not f.is_directory]
-        total = sum(max(f.uncompressed, 1) for f in entries) or 1
-        done = 0
-        for idx, entry in enumerate(entries, 1):
-            if cancel_check and cancel_check():
-                raise ExtractCancelled()
-            target = _safe_target(dest, entry.filename)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            data = zf.read([entry.filename])[entry.filename]
-            target.write_bytes(data.read())
-            done += max(entry.uncompressed, 1)
-            on_progress(min(100.0, done / total * 100), f"{idx}/{len(entries)} · {target.name}")
+    raise RuntimeError("本工具仅处理 Forge 下载的 zip 归档，无需 py7zr")
 
 
 def extract_archive(

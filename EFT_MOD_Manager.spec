@@ -6,10 +6,8 @@
 """
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files
-
 ROOT = Path(SPECPATH).resolve()
-datas = collect_data_files("py7zr")
+datas = []
 
 a = Analysis(
     [str(ROOT / "eft_mod_manager" / "__main__.py")],

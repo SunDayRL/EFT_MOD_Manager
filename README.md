@@ -19,6 +19,8 @@ poetry run eft-mod-manager
 poetry run pytest
 ```
 
+若 PyCharm 报 `No module named 'PyQt6.QtCore'`，说明所选解释器只装了 `PyQt6-Qt6` 而缺 `PyQt6` 主包：把 Project Interpreter 设为 `.venv\Scripts\python.exe`，执行 `poetry install` 补齐依赖，或直接在 PyCharm 中重新用 Poetry 环境导入项目。
+
 ## 打包为 exe（由用户自行执行）
 
 本项目提供打包脚本与 spec，但**不会在构建时自动编译**：

@@ -40,8 +40,6 @@ def main() -> int:
         str(ROOT / "build"),
         "--paths",
         str(ROOT),
-        "--collect-data",
-        "py7zr",
         "--exclude-module",
         "tkinter",
         "--exclude-module",
