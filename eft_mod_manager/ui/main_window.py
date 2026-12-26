@@ -23,7 +23,6 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QStackedWidget,
     QTableWidget,
@@ -291,12 +290,8 @@ class MainWindow(QMainWindow):
         c_layout.setContentsMargins(18, 14, 18, 14)
         c_layout.setSpacing(12)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.pages = QStackedWidget()
-        scroll.setWidget(self.pages)
-        c_layout.addWidget(scroll, 1)
+        c_layout.addWidget(self.pages, 1)
 
         bar = QHBoxLayout()
         bar.setSpacing(10)
@@ -437,8 +432,7 @@ class MainWindow(QMainWindow):
         crow.addWidget(self.check_summary, 1)
         lay.addLayout(crow)
         self.check_table = self._table(("Mod", "端", "状态", "说明"), (220, 70, 100, 380))
-        lay.addWidget(self.check_table)
-        lay.addStretch(1)
+        lay.addWidget(self.check_table, 1)
         self.pages.addWidget(p)
 
     def _add_column(
@@ -451,8 +445,7 @@ class MainWindow(QMainWindow):
         label.setObjectName("sectionTitle")
         col.addWidget(label)
         table = self._table(headers, widths)
-        table.setMinimumHeight(150)
-        col.addWidget(table)
+        col.addWidget(table, 1)
         row_layout.addLayout(col, 1)
         return table, label
 
@@ -538,7 +531,7 @@ class MainWindow(QMainWindow):
         self._section(lay, "2. 已下载 Mod")
         dl_row = QHBoxLayout()
         dl_row.setSpacing(12)
-        lay.addLayout(dl_row)
+        lay.addLayout(dl_row, 1)
         self.downloaded_client_table, self.downloaded_client_label = self._add_column(
             dl_row, "客户端 Mod", ("选", "Mod 名称", "版本", "SPT 约束", "文件"), (35, 140, 70, 85, 190)
         )
@@ -564,7 +557,6 @@ class MainWindow(QMainWindow):
         self.downloaded_summary = QLabel("0 个")
         self.downloaded_summary.setObjectName("hint")
         lay.addWidget(self.downloaded_summary)
-        lay.addStretch(1)
         self.pages.addWidget(p)
 
     def _build_online_page(self) -> None:
@@ -597,13 +589,12 @@ class MainWindow(QMainWindow):
         self.online_table = self._table(
             ("Mod 名称", "最新兼容版本", "SPT 约束", "端", "状态", "作者"), (210, 110, 110, 70, 110, 120)
         )
-        lay.addWidget(self.online_table)
+        lay.addWidget(self.online_table, 1)
         hrow = QHBoxLayout()
         self.download_selected_btn = self._button("下载选中 Mod（自动匹配当前 SPT 版本）", True)
         hrow.addWidget(self.download_selected_btn)
         hrow.addStretch(1)
         lay.addLayout(hrow)
-        lay.addStretch(1)
         self.pages.addWidget(p)
 
     # ---------------- 信号连接 ----------------
