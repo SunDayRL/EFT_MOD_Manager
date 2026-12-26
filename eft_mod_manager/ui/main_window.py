@@ -296,6 +296,7 @@ class MainWindow(QMainWindow):
         c_layout.setSpacing(12)
 
         scroll = QScrollArea()
+        self.scroll_area = scroll
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -469,7 +470,9 @@ class MainWindow(QMainWindow):
         return min(header_h + max(rows, min_rows) * row_h + 4, max_height)
 
     def _fit_pair_height(self, left: QTableWidget, right: QTableWidget, *, min_rows: int = 3) -> None:
+        floor = max(180, int(self.scroll_area.viewport().height() * 0.38))
         height = max(
+            floor,
             self._table_height(left, left.rowCount(), min_rows=min_rows),
             self._table_height(right, right.rowCount(), min_rows=min_rows),
         )
@@ -478,7 +481,8 @@ class MainWindow(QMainWindow):
         self._sync_scroll_height()
 
     def _fit_migration_table(self) -> None:
-        height = self._table_height(self.migration_table, self.migration_table.rowCount(), min_rows=2, max_height=220)
+        floor = max(110, int(self.scroll_area.viewport().height() * 0.22))
+        height = max(floor, self._table_height(self.migration_table, self.migration_table.rowCount(), min_rows=2, max_height=400))
         self.migration_table.setFixedHeight(height)
         self._sync_scroll_height()
 
@@ -494,22 +498,7 @@ class MainWindow(QMainWindow):
         info.setWordWrap(True)
         lay.addWidget(info)
 
-        card = self._card()
-        r = QHBoxLayout(card)
-        r.setContentsMargins(16, 12, 16, 12)
-        lbl = QLabel("下载保存目录")
-        lbl.setObjectName("fieldLabel")
-        self.download_dir_input = QLineEdit(str(self.download_dir))
-        self.pick_download_dir_btn = self._button("浏览…")
-        self.refresh_downloaded_btn = self._button("刷新已下载")
-        r.addWidget(lbl)
-        r.addWidget(self.download_dir_input, 1)
-        r.addWidget(self.pick_download_dir_btn)
-        r.addWidget(self.refresh_downloaded_btn)
-        lay.addWidget(card)
-
-        # ---- 换版本迁移区（与已下载列表联动） ----
-        self._section(lay, "1. 换版本迁移：导入旧清单 → 校验 → 下载兼容项")
+        # ---- 第一层：目标版本 + 程序缓存清单 ----
         card = self._card()
         r = QHBoxLayout(card)
         r.setContentsMargins(16, 12, 16, 12)
@@ -519,26 +508,27 @@ class MainWindow(QMainWindow):
         self.migration_spt.addItems(("5.0.0", "4.1.7", "4.1.6", "4.0.12", "3.11.4"))
         self.migration_spt.setCurrentText(DEFAULT_SPT_VERSION)
         self.migration_spt.setFixedWidth(140)
+        r.addWidget(self.migration_spt)
+        r.addSpacing(16)
+        r.addWidget(QLabel("程序缓存清单"))
+        self.migration_snapshot_combo = QComboBox()
+        self.migration_snapshot_combo.setMinimumWidth(300)
+        self.migration_load_snapshot_btn = self._button("加载缓存清单")
+        r.addWidget(self.migration_snapshot_combo, 1)
+        r.addWidget(self.migration_load_snapshot_btn)
+        lay.addWidget(card)
+
+        # ---- 第二层：校验 ----
+        self._section(lay, "1. 换版本迁移：导入旧清单 → 校验")
+        card = self._card()
+        r = QHBoxLayout(card)
+        r.setContentsMargins(16, 12, 16, 12)
         self.migration_import_btn = self._button("导入旧版清单 JSON…")
         self.migration_check_btn = self._button("校验全部", True)
-        r.addWidget(self.migration_spt)
         r.addWidget(self.migration_import_btn)
         r.addWidget(self.migration_check_btn)
         r.addStretch(1)
         lay.addWidget(card)
-
-        snap_row = QHBoxLayout()
-        snap_row.addWidget(QLabel("程序缓存清单"))
-        self.migration_snapshot_combo = QComboBox()
-        self.migration_snapshot_combo.setMinimumWidth(300)
-        self.migration_load_snapshot_btn = self._button("加载缓存清单")
-        snap_row.addWidget(self.migration_snapshot_combo, 1)
-        snap_row.addWidget(self.migration_load_snapshot_btn)
-        self.migration_download_btn = self._button("下载选中（仅兼容项）", True)
-        snap_row.addWidget(self.migration_download_btn)
-        snap_row.addStretch(1)
-        lay.addLayout(snap_row)
-
         self.migration_summary = QLabel("尚未加载清单")
         self.migration_summary.setObjectName("hint")
         self.migration_summary.setWordWrap(True)
@@ -550,6 +540,21 @@ class MainWindow(QMainWindow):
         for idx, width in enumerate((50, 210, 70, 110, 100, 280)):
             self.migration_table.setColumnWidth(idx, width)
         lay.addWidget(self.migration_table)
+
+        # ---- 第三层：下载目录与下载按钮 ----
+        card = self._card()
+        r = QHBoxLayout(card)
+        r.setContentsMargins(16, 12, 16, 12)
+        r.addWidget(QLabel("下载保存目录"))
+        self.download_dir_input = QLineEdit(str(self.download_dir))
+        self.pick_download_dir_btn = self._button("浏览…")
+        self.refresh_downloaded_btn = self._button("刷新已下载")
+        self.migration_download_btn = self._button("下载选中（仅兼容项）", True)
+        r.addWidget(self.download_dir_input, 1)
+        r.addWidget(self.pick_download_dir_btn)
+        r.addWidget(self.refresh_downloaded_btn)
+        r.addWidget(self.migration_download_btn)
+        lay.addWidget(card)
 
         # ---- 已下载 Mod + 一键部署 ----
         self._section(lay, "2. 已下载 Mod")
@@ -669,6 +674,9 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
+        self._fit_pair_height(self.installed_client_table, self.installed_server_table)
+        self._fit_pair_height(self.downloaded_client_table, self.downloaded_server_table)
+        self._fit_migration_table()
         self._sync_scroll_height()
 
     # ---------------- 本地清单 ----------------
