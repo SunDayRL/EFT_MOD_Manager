@@ -244,6 +244,9 @@ class MainWindow(QMainWindow):
         self._refresh_snapshots()
         self._refresh_downloaded_library()
         self._on_nav_changed()
+        self._fit_pair_height(self.installed_client_table, self.installed_server_table)
+        self._fit_pair_height(self.downloaded_client_table, self.downloaded_server_table)
+        self._fit_migration_table()
 
     # ---------------- 基础路径 ----------------
 
@@ -445,9 +448,28 @@ class MainWindow(QMainWindow):
         label.setObjectName("sectionTitle")
         col.addWidget(label)
         table = self._table(headers, widths)
-        col.addWidget(table, 1)
+        col.addWidget(table)
         row_layout.addLayout(col, 1)
         return table, label
+
+    @staticmethod
+    def _table_height(table: QTableWidget, rows: int, *, min_rows: int = 3, max_height: int = 320) -> int:
+        row_h = max(28, table.verticalHeader().defaultSectionSize())
+        header_h = table.horizontalHeader().height()
+        return min(header_h + max(rows, min_rows) * row_h + 4, max_height)
+
+    def _fit_pair_height(self, left: QTableWidget, right: QTableWidget, *, min_rows: int = 3) -> None:
+        height = max(
+            self._table_height(left, left.rowCount(), min_rows=min_rows),
+            self._table_height(right, right.rowCount(), min_rows=min_rows),
+        )
+        left.setFixedHeight(height)
+        right.setFixedHeight(height)
+
+    def _fit_migration_table(self) -> None:
+        height = self._table_height(self.migration_table, self.migration_table.rowCount(), min_rows=2, max_height=220)
+        self.migration_table.setFixedHeight(height)
+        self.migration_download_btn.setFixedHeight(height)
 
     def _build_downloaded_page(self) -> None:
         p = QWidget()
@@ -516,14 +538,12 @@ class MainWindow(QMainWindow):
         self.migration_table.verticalHeader().setVisible(False)
         for idx, width in enumerate((50, 210, 70, 110, 100, 280)):
             self.migration_table.setColumnWidth(idx, width)
-        self.migration_table.setFixedHeight(160)
         list_row.addWidget(self.migration_table, 1)
         self.migration_download_btn = self._button(
             "下\n载\n选\n中", True, "下载选中（仅兼容项）"
         )
         self.migration_download_btn.setObjectName("verticalPrimary")
         self.migration_download_btn.setFixedWidth(46)
-        self.migration_download_btn.setFixedHeight(160)
         list_row.addWidget(self.migration_download_btn)
         lay.addLayout(list_row)
 
@@ -531,7 +551,7 @@ class MainWindow(QMainWindow):
         self._section(lay, "2. 已下载 Mod")
         dl_row = QHBoxLayout()
         dl_row.setSpacing(12)
-        lay.addLayout(dl_row, 1)
+        lay.addLayout(dl_row)
         self.downloaded_client_table, self.downloaded_client_label = self._add_column(
             dl_row, "客户端 Mod", ("选", "Mod 名称", "版本", "SPT 约束", "文件"), (35, 140, 70, 85, 190)
         )
@@ -557,6 +577,7 @@ class MainWindow(QMainWindow):
         self.downloaded_summary = QLabel("0 个")
         self.downloaded_summary.setObjectName("hint")
         lay.addWidget(self.downloaded_summary)
+        lay.addStretch(1)
         self.pages.addWidget(p)
 
     def _build_online_page(self) -> None:
@@ -688,6 +709,7 @@ class MainWindow(QMainWindow):
         self._fill_installed_column(self.installed_server_table, server_mods)
         self.installed_client_label.setText(f"客户端 Mod（{len(client_mods)}）")
         self.installed_server_label.setText(f"服务端 Mod（{len(server_mods)}）")
+        self._fit_pair_height(self.installed_client_table, self.installed_server_table)
         suffix = f"（已忽略 {builtin} 个内置组件）" if builtin else ""
         self.scan_summary.setText(f"发现 {len(mods)} 个第三方 Mod{suffix}")
         self.log_console.append(f"扫描完成：{path} → {len(mods)} 个第三方 Mod{suffix}", "ok")
@@ -972,6 +994,7 @@ class MainWindow(QMainWindow):
         self.downloaded_summary.setText(
             f"客户端 {len(client)} 个 · 服务端 {len(server)} 个（算法去重后共 {len(self.downloaded_library.mods)} 个）"
         )
+        self._fit_pair_height(self.downloaded_client_table, self.downloaded_server_table)
 
     @staticmethod
     def _fill_downloaded_column(table: QTableWidget, items: list[DownloadedMod]) -> None:
@@ -1209,6 +1232,7 @@ class MainWindow(QMainWindow):
             self.migration_table.setItem(row, 0, chk)
             for col, value in enumerate((req.name, req.side, req.version or "-", "待校验", "尚未校验"), start=1):
                 self.migration_table.setItem(row, col, QTableWidgetItem(value))
+        self._fit_migration_table()
 
     def _on_migration_check(self) -> None:
         if not self.imported_requirements:
