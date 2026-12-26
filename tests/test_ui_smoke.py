@@ -34,7 +34,7 @@ def test_main_window_constructs_and_navigates(qapp, tmp_path: Path, monkeypatch)
     try:
         assert window.pages.count() == 3
         assert list(window.sidebar.buttons) == ["local", "downloaded", "online"]
-        # 客户端 / 服务端左右并排表格，无 tab 切换
+        # 客户端 / 服务端表格独立存在，无 tab 切换
         assert not hasattr(window, "downloaded_tabs")
         assert window.downloaded_client_table is not window.downloaded_server_table
         assert window.installed_client_table is not window.installed_server_table

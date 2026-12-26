@@ -4,9 +4,9 @@
 
 ## 功能
 
-- **本地 Mod 清单**：扫描已部署版本目录的客户端 Mod（`BepInEx\plugins`）与服务端 Mod（`SPT\user\mods`），客户端与服务端**同页左右分栏显示**，默认自动过滤离线版自带组件（SPTushonka / BepInEx / Fika 等），只列出用户自己安装的第三方 Mod；支持设为常用清单、手动维护、按清单核对安装状态。
+- **本地 Mod 清单**：扫描已部署版本目录的客户端 Mod（`BepInEx\plugins`）与服务端 Mod（`SPT\user\mods`），默认自动过滤离线版自带组件（SPTushonka / BepInEx / Fika 等），只列出用户自己安装的第三方 Mod；支持设为常用清单、手动维护、按清单核对安装状态。
 - **程序缓存快照**：每次扫描/导入清单会自动存入 `%LOCALAPPDATA%\EFT MOD Manager\mod_snapshots\`，在「本地 Mod 清单」或「换版本迁移」页直接从下拉框选择即可加载，无需导出 JSON 再导入；也可以手动「把当前清单存为缓存」。
-- **已下载 Mod · 换版本迁移 · 一键部署（同一页闭环）**：从程序缓存或 JSON 加载旧版清单 → 设置目标 SPT 版本并校验 → 下载兼容项（下载完自动勾选）→ 勾选已下载 Mod 点「部署选中到游戏目录」，自动按归档内路径解压到 `BepInEx\plugins` / `SPT\user\mods` 等位置；覆盖已有文件前自动备份 `.eft_mod_manager_bak`，带 Zip Slip 防护与包裹层目录剥离。客户端与服务端同页左右分栏显示。
+- **已下载 Mod · 换版本迁移 · 一键部署**：从程序缓存或 JSON 加载旧版清单 → 设置目标 SPT 版本并校验 → 下载兼容项（下载完自动勾选）→ 勾选已下载 Mod 点「部署选中到游戏目录」，自动按归档内路径解压到 `BepInEx\plugins` / `SPT\user\mods` 等位置；覆盖已有文件前自动备份 `.eft_mod_manager_bak`，带 Zip Slip 防护与包裹层目录剥离。
 - **Forge 在线库**：对接 [Forge 官方公开 API](https://sp-mod.com/developers)（`https://sp-mod.com/api/v0`，无需认证），按关键词搜索 Mod，读取版本历史、SemVer 兼容约束（`~5.0.0`、`^4.0.0` 等）与文件树判断客户端/服务端归属；自动选择最新兼容当前 SPT 版本的版本，已下载且文件存在的同版本会跳过重复下载。
 - **换版本迁移**：导入旧版本 Mod 清单 JSON，设置目标 SPT 版本后一键校验全部；符合新版本要求的默认勾选并可直接下载，不符合的标红并说明约束原因，不会误下载。
 

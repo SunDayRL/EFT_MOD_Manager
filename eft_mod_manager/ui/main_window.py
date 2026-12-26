@@ -386,10 +386,10 @@ class MainWindow(QMainWindow):
         split_row = QHBoxLayout()
         split_row.setSpacing(12)
         lay.addLayout(split_row)
-        self.installed_client_table, self.installed_client_label = self._split_column(
+        self.installed_client_table, self.installed_client_label = self._add_column(
             split_row, "客户端 Mod", ("Mod 名称", "版本", "路径"), (170, 90, 240)
         )
-        self.installed_server_table, self.installed_server_label = self._split_column(
+        self.installed_server_table, self.installed_server_label = self._add_column(
             split_row, "服务端 Mod", ("Mod 名称", "版本", "路径"), (170, 90, 240)
         )
 
@@ -441,11 +441,11 @@ class MainWindow(QMainWindow):
         lay.addStretch(1)
         self.pages.addWidget(p)
 
-    def _split_column(
+    def _add_column(
         self, row_layout: QHBoxLayout, title: str,
         headers: tuple[str, ...], widths: tuple[int, ...],
     ) -> tuple[QTableWidget, QLabel]:
-        """左右分栏辅助：在给定的水平行布局中创建一列（标题 + 表格）。"""
+        """在给定的水平行布局中创建一列（标题 + 表格）。"""
         col = QVBoxLayout()
         label = QLabel(title)
         label.setObjectName("sectionTitle")
@@ -461,7 +461,7 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(p)
         info = QLabel(
             "一步闭环：从程序缓存或 JSON 加载旧版清单 → 设置目标 SPT 版本并校验 → 下载兼容项 → "
-            "勾选已下载 Mod 一键部署进游戏目录（客户端 / 服务端左右分栏）。"
+            "勾选已下载 Mod 一键部署进游戏目录。"
         )
         info.setObjectName("hint")
         info.setWordWrap(True)
@@ -514,7 +514,7 @@ class MainWindow(QMainWindow):
         self.migration_summary.setObjectName("hint")
         self.migration_summary.setWordWrap(True)
         lay.addWidget(self.migration_summary)
-        # 校验列表与最右侧等高竖排下载按钮并排
+        # 校验列表 + 右侧下载按钮
         list_row = QHBoxLayout()
         list_row.setSpacing(8)
         self.migration_table = QTableWidget(0, 6)
@@ -537,14 +537,14 @@ class MainWindow(QMainWindow):
         lay.addLayout(list_row)
 
         # ---- 已下载 Mod + 一键部署 ----
-        self._section(lay, "2. 已下载 Mod（客户端 / 服务端左右分栏）")
+        self._section(lay, "2. 已下载 Mod")
         dl_row = QHBoxLayout()
         dl_row.setSpacing(12)
         lay.addLayout(dl_row)
-        self.downloaded_client_table, self.downloaded_client_label = self._split_column(
+        self.downloaded_client_table, self.downloaded_client_label = self._add_column(
             dl_row, "客户端 Mod", ("选", "Mod 名称", "版本", "SPT 约束", "文件"), (35, 140, 70, 85, 190)
         )
-        self.downloaded_server_table, self.downloaded_server_label = self._split_column(
+        self.downloaded_server_table, self.downloaded_server_label = self._add_column(
             dl_row, "服务端 Mod", ("选", "Mod 名称", "版本", "SPT 约束", "文件"), (35, 140, 70, 85, 190)
         )
         # 部署按钮紧邻已下载表格，勾选后直接部署
