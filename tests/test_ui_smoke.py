@@ -67,6 +67,51 @@ def test_main_window_constructs_and_navigates(qapp, tmp_path: Path, monkeypatch)
         window.close()
 
 
+def test_adopt_button_disables_until_installed_mods_change(qapp, tmp_path: Path, monkeypatch) -> None:
+    import eft_mod_manager.ui.main_window as mw
+    import eft_mod_manager.core.snapshots as snaps
+
+    settings_file = tmp_path / "settings.ini"
+    monkeypatch.setattr(
+        mw, "QSettings",
+        lambda *_args, **_kwargs: QSettings(str(settings_file), QSettings.Format.IniFormat),
+    )
+    monkeypatch.setattr(mw.MainWindow, "_default_download_dir", staticmethod(lambda: tmp_path / "downloads"))
+    monkeypatch.setattr(mw.MainWindow, "_default_manifest_path", staticmethod(lambda: tmp_path / "mod_list.json"))
+    monkeypatch.setattr(snaps, "snapshot_dir", lambda: tmp_path / "snapshots")
+
+    game = tmp_path / "Client.1.3.5.1.48982"
+    game.mkdir()
+    current = [mw.InstalledMod("SAIN", "client", "1.0.0")]
+    monkeypatch.setattr(mw, "scan_installed_mods", lambda path, include_builtin=False: list(current))
+
+    window = mw.MainWindow()
+    try:
+        window.game_dir.set_value(game)
+        window._on_scan()
+        assert window.adopt_btn.isEnabled()
+        window._on_adopt_installed()
+        assert not window.adopt_btn.isEnabled()
+
+        # 再扫描一次结果未变化 → 仍禁用
+        window._on_scan()
+        assert not window.adopt_btn.isEnabled()
+
+        # 新增一个 Mod → 自动启用
+        current.append(mw.InstalledMod("SVM", "server", "2.2.3"))
+        window._on_scan()
+        assert window.adopt_btn.isEnabled()
+        window._on_adopt_installed()
+        assert not window.adopt_btn.isEnabled()
+
+        # 删除一个 Mod → 自动启用
+        current.pop()
+        window._on_scan()
+        assert window.adopt_btn.isEnabled()
+    finally:
+        window.close()
+
+
 def test_main_window_starts_with_existing_settings(qapp, tmp_path: Path, monkeypatch) -> None:
     """已有本地设置值时（第二次启动）不应崩溃。"""
     import eft_mod_manager.ui.main_window as mw

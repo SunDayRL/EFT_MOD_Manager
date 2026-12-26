@@ -182,12 +182,14 @@ class MainWindow(QMainWindow):
         self.mod_manifest_path = self._default_manifest_path()
         self.mod_manifest_dirty = False
         self._manifest_load_failed = False
+        self._adopted_signature = str(self.settings.value("adopted_signature", "") or "")
         self._close_requested = False
 
         self._build_ui()
         self._connect_signals()
         self._load_settings()
         self._load_manifest_into_table()
+        self._update_adopt_button_state(self.installed_mods)
         self._refresh_snapshots()
         self._refresh_downloaded_library()
         self._on_nav_changed()
@@ -576,6 +578,30 @@ class MainWindow(QMainWindow):
 
     # ---------------- 本地清单 ----------------
 
+    @staticmethod
+    def _installed_signature(mods: list[InstalledMod]) -> str:
+        """用于检测已安装 Mod 是否发生增删（不依赖界面状态）。"""
+        import hashlib
+
+        raw = "\n".join(
+            f"{m.name}|{m.side}|{m.version}"
+            for m in sorted(mods, key=lambda x: (x.name.lower(), x.side, x.version))
+        )
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _update_adopt_button_state(self, mods: list[InstalledMod]) -> None:
+        if not self._adopted_signature:
+            self.adopt_btn.setEnabled(bool(mods))
+            self.adopt_btn.setToolTip("用当前扫描到的已安装 Mod 替换「我的常用 Mod 清单」")
+            return
+        changed = bool(mods) and self._installed_signature(mods) != self._adopted_signature
+        self.adopt_btn.setEnabled(changed)
+        self.adopt_btn.setToolTip(
+            "检测到已安装 Mod 有新增或删除，点击更新「我的常用 Mod 清单」"
+            if changed
+            else "常用清单已与当前扫描结果同步（重新扫描后若有 Mod 增删会自动启用）"
+        )
+
     def _on_scan(self) -> None:
         path = self.game_dir.value()
         if not path or not path.is_dir():
@@ -588,6 +614,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "扫描失败", str(exc))
             return
         self.installed_mods = mods
+        self._update_adopt_button_state(mods)
         client_mods = [m for m in mods if m.side in ("client", "both", "any")]
         server_mods = [m for m in mods if m.side in ("server", "both", "any")]
         self._fill_installed_column(self.installed_client_table, client_mods)
@@ -628,6 +655,9 @@ class MainWindow(QMainWindow):
         self.mod_manifest_dirty = True
         self._on_save_manifest()
         self._save_current_snapshot(label="设为常用清单")
+        self._adopted_signature = self._installed_signature(self.installed_mods)
+        self.settings.setValue("adopted_signature", self._adopted_signature)
+        self._update_adopt_button_state(self.installed_mods)
         self.log_console.append(f"已将 {len(reqs)} 个 Mod 设为常用清单", "ok")
 
     def _on_export_installed(self) -> None:
