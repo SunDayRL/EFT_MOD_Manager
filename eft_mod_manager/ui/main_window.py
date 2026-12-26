@@ -523,16 +523,14 @@ class MainWindow(QMainWindow):
         self.migration_table.verticalHeader().setVisible(False)
         for idx, width in enumerate((50, 210, 70, 110, 100, 280)):
             self.migration_table.setColumnWidth(idx, width)
-        self.migration_table.setMinimumHeight(110)
-        self.migration_table.setMaximumHeight(180)
+        self.migration_table.setFixedHeight(160)
         list_row.addWidget(self.migration_table, 1)
         self.migration_download_btn = self._button(
             "下\n载\n选\n中", True, "下载选中（仅兼容项）"
         )
-        self.migration_download_btn.setFixedWidth(42)
-        self.migration_download_btn.setSizePolicy(
-            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding
-        )
+        self.migration_download_btn.setObjectName("verticalPrimary")
+        self.migration_download_btn.setFixedWidth(46)
+        self.migration_download_btn.setFixedHeight(160)
         list_row.addWidget(self.migration_download_btn)
         lay.addLayout(list_row)
 
