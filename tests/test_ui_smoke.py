@@ -58,3 +58,32 @@ def test_main_window_constructs_and_navigates(qapp, tmp_path: Path, monkeypatch)
         assert not window.isVisible()
     finally:
         window.close()
+
+
+def test_main_window_starts_with_existing_settings(qapp, tmp_path: Path, monkeypatch) -> None:
+    """已有本地设置值时（第二次启动）不应崩溃。"""
+    import eft_mod_manager.ui.main_window as mw
+    import eft_mod_manager.core.snapshots as snaps
+
+    settings_file = tmp_path / "settings.ini"
+    settings_file.write_text(
+        "[General]\n"
+        "game_dir=E:/EFT/1.3.5.1.48982\n"
+        "download_dir=C:/Mods/downloads\n"
+        "spt_version=5.0.0\n"
+        "migration_spt=5.0.0\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        mw, "QSettings",
+        lambda *_args, **_kwargs: QSettings(str(settings_file), QSettings.Format.IniFormat),
+    )
+    monkeypatch.setattr(mw.MainWindow, "_default_download_dir", staticmethod(lambda: tmp_path / "downloads"))
+    monkeypatch.setattr(mw.MainWindow, "_default_manifest_path", staticmethod(lambda: tmp_path / "mod_list.json"))
+    monkeypatch.setattr(snaps, "snapshot_dir", lambda: tmp_path / "snapshots")
+    window = mw.MainWindow()
+    try:
+        assert window.game_dir.value() == Path("E:/EFT/1.3.5.1.48982")
+        assert window.download_dir_input.text() == "C:/Mods/downloads"
+    finally:
+        window.close()

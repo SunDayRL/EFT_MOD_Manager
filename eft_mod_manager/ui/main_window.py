@@ -1118,7 +1118,10 @@ class MainWindow(QMainWindow):
         ):
             value = s.value(key)
             if isinstance(value, str) and value:
-                widget.setText(value)
+                if hasattr(widget, "set_value"):
+                    widget.set_value(value)
+                else:
+                    widget.setText(value)
         if isinstance(s.value("download_dir"), str):
             self.download_dir = Path(str(s.value("download_dir")))
         for key, widget in (("spt_version", self.spt_version_input), ("migration_spt", self.migration_spt)):
