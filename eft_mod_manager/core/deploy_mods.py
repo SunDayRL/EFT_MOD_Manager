@@ -28,6 +28,43 @@ class DeployResult:
         return not self.error
 
 
+@dataclass
+class DeployConflict:
+    """待部署归档与游戏目录已有文件的冲突信息（预检，不写盘）。"""
+
+    archive: Path
+    existing_files: list[str] = field(default_factory=list)
+    error: str = ""
+
+    @property
+    def has_conflict(self) -> bool:
+        return bool(self.existing_files)
+
+
+def inspect_deploy_conflicts(archive: Path, game_dir: Path) -> DeployConflict:
+    """预检某个归档会覆盖哪些已存在文件。"""
+    archive = Path(archive)
+    game_dir = Path(game_dir)
+    conflict = DeployConflict(archive=archive)
+    if not archive.is_file():
+        conflict.error = f"归档不存在：{archive}"
+        return conflict
+    if not game_dir.is_dir():
+        conflict.error = f"游戏目录不存在：{game_dir}"
+        return conflict
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            entries = [i for i in zf.infolist() if not i.is_dir()]
+            names = _strip_common_root([i.filename for i in entries])
+            for name in names:
+                target = _safe_target(game_dir, name)
+                if target.is_file():
+                    conflict.existing_files.append(name)
+    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        conflict.error = str(exc)
+    return conflict
+
+
 def _safe_target(dest: Path, member: str) -> Path:
     """防止 Zip Slip 路径穿越。"""
     normalized = member.replace("\\", "/")
@@ -59,8 +96,19 @@ def _strip_common_root(names: list[str]) -> list[str]:
     return stripped if sides_from_file_tree(stripped) else names
 
 
-def deploy_mod_archive(archive: Path, game_dir: Path, *, dry_run: bool = False) -> DeployResult:
-    """把 zip 归档按原始相对路径部署到游戏目录；对已存在文件先备份。"""
+def deploy_mod_archive(
+    archive: Path,
+    game_dir: Path,
+    *,
+    dry_run: bool = False,
+    backup: bool = True,
+    skip_existing: bool = False,
+) -> DeployResult:
+    """把 zip 归档按原始相对路径部署到游戏目录。
+
+    - backup=True：覆盖前备份为 .eft_mod_manager_bak（默认）
+    - skip_existing=True：已存在文件直接跳过，不覆盖也不备份
+    """
     archive = Path(archive)
     game_dir = Path(game_dir)
     result = DeployResult(archive=archive, game_dir=game_dir)
@@ -82,10 +130,14 @@ def deploy_mod_archive(archive: Path, game_dir: Path, *, dry_run: bool = False) 
                     result.files_written += 1
                     continue
                 if target.is_file():
-                    backup = target.with_name(target.name + BACKUP_SUFFIX)
-                    if not backup.exists():
-                        shutil.copy2(target, backup)
-                        result.files_backed_up += 1
+                    if skip_existing:
+                        result.skipped.append(name)
+                        continue
+                    if backup:
+                        backup_path = target.with_name(target.name + BACKUP_SUFFIX)
+                        if not backup_path.exists():
+                            shutil.copy2(target, backup_path)
+                            result.files_backed_up += 1
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info) as src, target.open("wb") as dst:
                     shutil.copyfileobj(src, dst)

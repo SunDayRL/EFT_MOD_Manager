@@ -1059,7 +1059,7 @@ class MainWindow(QMainWindow):
         return paths
 
     def _on_deploy_selected(self) -> None:
-        from eft_mod_manager.core.deploy_mods import deploy_mod_archive
+        from eft_mod_manager.core.deploy_mods import deploy_mod_archive, inspect_deploy_conflicts
 
         game_dir = Path(self.deploy_game_dir.text().strip())
         if not game_dir.is_dir():
@@ -1070,15 +1070,53 @@ class MainWindow(QMainWindow):
         if not paths:
             QMessageBox.information(self, "未选择", "请先勾选要部署的已下载 Mod。")
             return
+        # 部署前预检已存在文件，让用户决定是否备份
+        conflicts = []
+        for path in paths:
+            if not path.is_file():
+                continue
+            info = inspect_deploy_conflicts(path, game_dir)
+            if info.has_conflict:
+                conflicts.append(info)
+        backup, skip_existing = True, False
+        if conflicts:
+            total = sum(len(c.existing_files) for c in conflicts)
+            sample = "\n".join(f"• {c.archive.name}：{', '.join(c.existing_files[:3])}" for c in conflicts[:5])
+            if total > 15:
+                sample += f"\n… 以及另外 {total - 15} 个文件"
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle("检测到已存在文件")
+            box.setText(
+                f"选中的 {len(conflicts)} 个 Mod 将覆盖游戏目录中已存在的 {total} 个文件：\n\n{sample}\n\n"
+                "请选择处理方式："
+            )
+            btn_backup = box.addButton("备份后覆盖（推荐）", QMessageBox.ButtonRole.AcceptRole)
+            btn_overwrite = box.addButton("直接覆盖（不备份）", QMessageBox.ButtonRole.DestructiveRole)
+            btn_skip = box.addButton("跳过已存在文件", QMessageBox.ButtonRole.ActionRole)
+            btn_cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is None or clicked is btn_cancel:
+                self.log_console.append("已取消部署", "info")
+                return
+            if clicked == btn_skip:
+                backup, skip_existing = False, True
+            elif clicked == btn_overwrite:
+                backup, skip_existing = False, False
+            else:
+                backup, skip_existing = True, False
         ok_count = 0
         for path in paths:
             if not path.is_file():
                 self.log_console.append(f"跳过：归档不存在 {path}", "warn")
                 continue
-            res = deploy_mod_archive(path, game_dir)
+            res = deploy_mod_archive(path, game_dir, backup=backup, skip_existing=skip_existing)
             if res.ok:
                 ok_count += 1
                 extra = f"，已备份 {res.files_backed_up} 个旧文件" if res.files_backed_up else ""
+                if res.skipped:
+                    extra += f"，跳过 {len(res.skipped)} 个已存在文件"
                 self.log_console.append(
                     f"已部署 {path.name} → {game_dir}（{res.files_written} 个文件{extra}）", "ok"
                 )
